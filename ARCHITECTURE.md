@@ -1,0 +1,186 @@
+# ARCHITECTURE.md — MiniFinder
+
+> Généré automatiquement. À mettre à jour après chaque modification architecturale importante.
+
+---
+
+## Vue d'ensemble
+
+MiniFinder est un gestionnaire de fichiers macOS SwiftUI avec navigation en colonnes (style Finder), support NAS/SMB et découverte réseau Bonjour. L'application permet de naviguer dans le système de fichiers local et les partages réseau, de transférer des fichiers avec barre de progression, de personnaliser le thème et les raccourcis de la barre latérale, et d'afficher les affiches (posters) des fichiers vidéo. Elle intègre aussi une recherche globale Spotlight, des fiches média enrichies (TMDB), un aperçu d'application, la navigation clavier façon Finder, un renommage média intelligent, une analyse d'espace disque et une comparaison de dossiers.
+
+**Pile technologique :** Swift / SwiftUI · `NetFSMountURLSync` (montage SMB sans dialogue) · `smbutil` CLI (liste des partages) · Bonjour / NetService (découverte NAS) · Stockage chiffré AES-256-GCM (credentials, fichiers) · NSPasteboard (copier/couper/coller fichiers) · QuickLook (incl. `QLPreviewPanel`) · AVFoundation (thumbnails) · TMDB API (fiche média) · `mdfind` (recherche Spotlight)
+
+---
+
+## Liste des fichiers et leur rôle
+
+| Fichier | Type | Rôle |
+|---|---|---|
+| `MiniFinderApp.swift` | `@main App` | Point d'entrée. `WindowGroup` → `ContentView`. |
+| `ContentView.swift` | Vue racine | Orchestre la mise en page : `ShortcutBar` + `SidebarView` (260px) + zone centrale (`ColumnBrowserView`, `NASBrowserView` ou `AllAppsView`) selon le `BrowserMode`. |
+| `SidebarView.swift` | Vue | Barre latérale : favoris système, raccourcis personnalisés (drag & drop), volumes montés, NAS découverts. Icônes personnalisables, ordre configurable, masquage. Persistance `@AppStorage`. |
+| `ColumnBrowserView.swift` | Vue | Navigation en colonnes style Finder. Pile dynamique de `BrowserColumn` (directory/preview). Historique avant/arrière, renommage, copier/coller, tri. **Barre du bas** (fil d'Ariane + statut + espace disque), **aperçu d'app** (`AppInfoColumnView`), **fiche média TMDB**, garde anti Zip-Slip à l'extraction, annulation des transferts, présentation des sheets (renommage TMDB, analyse disque, comparaison). |
+| `ColumnTableView.swift` | Vue | `NSViewRepresentable` wrappant `NSTableView`. Sélection, drag & drop, double-clic, menu contextuel (Annuler/Rétablir dynamiques), tri. **Navigation clavier** (←/→, espace = Quick Look via `QLPreviewPanel`, type-select, ⌘C/X/V, ⌘D, ⌥⌘V, ⌃⌘N, ⌘⌫, ⌘Z, ⌘⇧Z, ⌘⇧N, ⌘⇧., ⌘⇧G — dossiers à ressort pendant les drags (0,6 s)), cache du texte de détail. |
+| `NASBrowserView.swift` | Vue | Navigateur de partages NAS : login, liste des shares, montage SMB, navigation dans les dossiers montés. |
+| `ShareListView.swift` | Vue | Liste des partages SMB d'un NAS avec pastille monté (verte) / non monté (rond vide, ligne atténuée) ; un clic monte le partage, un glissement classe la ligne (`ShareOrder`, ordre mémorisé par NAS dans `nasShares.order.<hôte>`, nouveaux partages à la fin). |
+| `AllAppsView.swift` | Vue | Affichage de toutes les applications installées (grille). |
+| `ShortcutBar.swift` | Vue | Barre supérieure : navigation avant/arrière, **champ de recherche globale Spotlight** (`SpotlightSearchField`), raccourcis d'apps, tri. |
+| `NASSession.swift` | Service | Gestion de la connexion SMB : états (idle/loading/needsLogin/ready/error), liste des partages via `smbutil`, montage via `NetFSMountURLSync` sans dialogue (credentials passés en paramètres séparés). |
+| `NASCredentialStore.swift` | Service | Stockage des credentials NAS chiffrés (AES-256-GCM) via `EncryptedCredentialStore`, dans `~/Library/Application Support/MiniFinder/credentials.dat` — plus le Keychain, qui provoquait des prompts ACL à chaque rebuild (voir décision 4). Mapping host→nasName en UserDefaults (non sensible). Migration auto des anciennes entrées UserDefaults au premier `load`. |
+| `NetworkDiscovery.swift` | Service | Découverte des NAS sur le réseau local via `NetServiceBrowser` (Bonjour `_smb._tcp.`). Résolution DNS/IP via `getaddrinfo`. |
+| `FileTransferEngine.swift` | Service | Transfert de fichiers (copie/déplacement) avec progression et **annulation** (`TransferToken`). Calcul de la taille totale, copie par buffer, vitesse en B/s. Thread background. |
+| `FileClipboard.swift` | Service | Presse-papiers de fichiers : copier/couper/coller des URLs avec mode (copy/cut). |
+| `NavigationHistory.swift` | Service | Historique avant/arrière de navigation. Gestion des états `canBack`/`canForward`. |
+| `NavNotifications.swift` | Utilitaire | Noms de notifications (`Notification.Name`) pour la communication entre vues (navigation, état). |
+| `PosterService.swift` | Service | Posters vidéo (QuickLook + AVFoundation) **et fiche média TMDB enrichie** (synopsis, note, genres, casting → `TMDBMediaInfo`). `TMDBPosterService` (actor) : recherche + détail + crédits, cache mémoire. |
+| `FolderIconStore.swift` | Service | Icônes personnalisées pour les dossiers de la sidebar. Persistance UserDefaults. |
+| `SortStore.swift` | Service | Préférences de tri globales (nom/taille/date, ascendant/descendant, dossiers en premier) partagées par toutes les colonnes. Persistance UserDefaults. |
+| `SidebarDropReceiver.swift` | Vue | Drop target pour ajouter des dossiers personnalisés à la sidebar via drag & drop. |
+| `Theme.swift` | Service | `ThemeStore` (`ObservableObject`) : couleurs de fond, texte, séparateurs. Configurable par l'utilisateur. |
+| `URLExtensions.swift` | Utilitaire | Extensions `URL` (normalisation, `isApplication`, `isVideoFile`) + `TimeMachineBackups` + utilitaires testables : `ArchivePathSafety` (anti Zip-Slip), `FileNaming`, `DiskUsage`, `FolderComparator`, `MediaRenamer`. |
+| `SpotlightSearch.swift` | Vue + Service | Recherche globale `mdfind` sur tout le Mac : `SpotlightSearchStore` (debounce, annulation), `SpotlightSearchField` (barre d'outils), `SearchResultsView` (résultats à plat). |
+| `MediaRenameView.swift` | Vue | Renommage média intelligent via TMDB → `Titre (Année).ext` (films) ou `Titre (Année) - S01E01.ext` (séries : saison/épisode préservés via `MediaRenamer.episodeTag`), avec aperçu et confirmation. |
+| `DiskUsageView.swift` | Vue | Analyse d'espace disque : enfants triés par taille, barres proportionnelles, navigation par niveau. |
+| `FolderCompareView.swift` | Vue | Comparaison récursive de deux dossiers : manquants / en trop / différents (par taille). |
+| `MiniFinderTests/` | Tests | Tests unitaires des fonctions pures (parsing, tri, couleurs, sécurité d'extraction, nommage, comparaison). |
+
+---
+
+## Flux de données
+
+### 1. Navigation locale (ColumnBrowser)
+
+```
+ContentView (mode: .filesystem)
+  └─ ColumnBrowserView(rootURL:)
+        └─ columns: [BrowserColumn]  ← pile dynamique
+              │
+              ├─ .directory(url) → ColumnTableView(url:)
+              │     └─ NSTableView (FileManager.contentsOfDirectory)
+              │           ├─ Clic fichier → ajoute .preview(url)
+              │           └─ Clic dossier → ajoute .directory(url)
+              │
+              └─ .preview(url) → QuickLook preview / poster vidéo
+```
+
+### 2. Découverte et montage NAS
+
+```
+SidebarView
+  └─ NetworkDiscovery (NetServiceBrowser, _smb._tcp.)
+        → DiscoveredNAS[]: name, hostName, ipAddress
+              │
+              ▼ (clic sur un NAS)
+ContentView (mode: .nasShares(host:))
+  └─ NASBrowserView(host:)
+        └─ NASSession.load()
+              ├─ NASCredentialStore.load(nasName:)  ← Keychain
+              │     ├─ credentials trouvés → smbutil view -a
+              │     │     → [MountedShare]: nom + monté?
+              │     └─ credentials absents → needsLogin
+              │
+              └─ Montage : NetFSMountURLSync (sans dialogue)
+                    └─ share.mountURL = /Volumes/share
+                          → ColumnBrowserView(rootURL: mountURL)
+```
+
+### 3. Transfert de fichiers
+
+```
+Copier (⌘C) / Couper (⌘X)
+  └─ FileClipboard.copy/cut(urls:)
+        │
+Coller (⌘V)
+  └─ FileTransferEngine.transfer(items:, mode:, into: targetDir)
+        ├─ totalSize = récursif FileManager
+        ├─ Thread background : copie buffer par buffer
+        │     └─ FileTransferProgress.update(fraction:, bytesPerSecond:)
+        └─ mode == .cut → supprime les originaux après copie
+```
+
+---
+
+## Décisions techniques importantes
+
+**1. Navigation en colonnes dynamiques**
+`ColumnBrowserView` maintient une pile `[BrowserColumn]` qui s'agrandit à chaque navigation. Chaque colonne est soit `.directory(URL)` soit `.preview(URL)`. L'historique avant/arrière est géré par `forwardStack`.
+
+**2. `NSTableView` wrappé dans `NSViewRepresentable`**
+`ColumnTableView` utilise `NSTableView` (AppKit) plutôt qu'une `List` SwiftUI pour les performances avec des milliers de fichiers et le support natif du drag & drop, du tri par colonne et du menu contextuel. La largeur de colonne est calculée sur le contenu (`reportPreferredWidth`) tant que l'utilisateur n'a pas fixée la sienne : une poignée invisible à cheval sur le bord droit de chaque colonne et l'espace suivant (mise à l'échelle du curseur ↔) permet de la fixer ; ces largeurs manuelles sont persistées par dossier dans UserDefaults (`manualColumnWidths`).
+
+**3. Montage SMB via `NetFSMountURLSync`**
+`NASSession` monte sans interface, identifiants passés en paramètres séparés (ni dialogue système, ni mot de passe dans une ligne de commande).
+
+**4. Credentials dans un fichier chiffré local**
+`NASCredentialStore` + `EncryptedCredentialStore` : stockage chiffré AES-256-GCM dans `~/Library/Application Support/MiniFinder/credentials.dat` (clé dérivée du contexte machine + compte, mode 600). Relevant le Keychain macOS pour cause de prompts ACL à chaque rebuild Xcode (signature du binaire change → ACL invalidé). Mapping host→nasName en UserDefaults (non sensible). Les credentials ne sont écrits qu'**après** un login réussi ; un fichier illisible (corrompu, changement d'environnement) est archivé en `.corrupt-*` au lieu d'être écrasé (les 3 sauvegardes les plus récentes sont conservées, les plus anciennes purgées). Migration automatique depuis l'ancien format UserDefaults au premier `load`.
+
+**4b. Credential TMDB dans le Keychain**
+Idem pour `TMDBSettings` dans `PosterService.swift` : clé/token TMDB stocké via `KeychainSecret` (helper local, même pattern `kSecClassGenericPassword` + `kSecUseDataProtectionKeychain`). Service `MiniFinder`, account `tmdb.credential`. Migration auto depuis l'ancien `UserDefaults` key `tmdb.credential`. La vue `PosterSettingsView` n'utilise plus `@AppStorage` — elle binde un `@State` synchronisé avec `TMDBSettings.credential` (lui-même Keychain-backed) via `.onChange`.
+
+**5. Découverte Bonjour (`_smb._tcp.`)**
+`NetworkDiscovery` utilise `NetServiceBrowser` pour découvrir les NAS sur le réseau local. La résolution IP passe par `getaddrinfo` (résolution mDNS `.local` incluse).
+
+**6. Transfert fichier avec progression et sémantique Finder**
+`FileTransferEngine` calcule la taille totale récursivement, puis copie par buffer sur un thread background. La vitesse est lissée exponentiellement. Au drag & drop, le mode copie/déplacement suit les conventions macOS : ⌥ = copie, ⌘ = déplacement, sinon déplacement sur le même volume et copie vers un autre volume. Les liens symboliques sont recréés tels quels (seuls les répertoires parents sont résolus). Les fichiers cachés sont copiés/comptés pour que le mode « couper » ne perde rien. Chaque destination finalisée est remontée via `DestinationRecorder` pour alimenter `UndoStore` : ⌘Z annule déplacements, copies, renommages et mises à la corbeille ; ⌘⇧Z (et le menu contextuel « Annuler/Rétablir », dont le label reprend la dernière opération) rejoue l'opération annulée. Les archives extraites et les suppressions définitives restent irréversibles. Les extractions d'archives affichent une progression réelle (entrées extraites / total, issue de `listArchiveEntries` ; indéterminée pour gz/bz2/xz). `SleepBlocker` (compteur imbriqué, ProcessInfo.beginActivity) empêche la veille du Mac pendant un transfert, une extraction, une duplication ou une compression. Les opérations lourdes passent par `TransferQueue` (file FIFO, une seule à la fois, Pause/Reprendre via `TransferToken` réécrit — arrêt propre entre deux blocs du fichier courant), et le panneau de progression affiche la file d'attente retirable ainsi que « Temps restant » en permanence (`FileTransferProgress.remainingSeconds` : octets restants / vitesse, sinon extrapolation du temps écoulé pour l'extraction ; « — » sans pourcentage, donc en compression). Avant un collage/dépôt, `planTransfer` détecte les homonymes dans la cible et ouvre une feuille de conflit « Remplacer / Ignorer / Garder les 2 » (+ « Appliquer à tous les conflits », tailles/dates/récence) ; sans conflit, l'uniquification silencieuse historique est conservée.
+
+**7. Thème configurable**
+`ThemeStore` (`ObservableObject`) injecté via `.environmentObject`. Couleurs de fond par index de colonne, texte sidebar, séparateurs. Persistance `@AppStorage`.
+
+**8. Sidebar persistée**
+Les raccourcis personnalisés, l'ordre des éléments, les éléments masqués et les icônes personnalisées sont tous persistés dans `@AppStorage` (JSON strings dans UserDefaults).
+
+**9. Liste des partages via `smbutil`**
+`NASSession` exécute `smbutil view -a //user:pass@host` pour lister tous les partages SMB disponibles, puis vérifie lesquels sont déjà montés via `stat()` sur `/Volumes/share`.
+
+**10. Sauvegardes Time Machine (`TimeMachineBackups`, dans `URLExtensions.swift`)**
+Sur un disque Time Machine APFS, les sauvegardes sont des instantanés, pas des dossiers de la racine (`.previous` y porte le drapeau `hidden`, `backup_manifest.plist` reste seul visible). À la racine d'un tel disque (`/Volumes/X` avec manifeste), `ColumnTableView` affiche la liste de `tmutil listbackups -d`. macOS ne monte qu'une partie des instantanés sous `/Volumes/.timemachine` (racine, non inscriptible, avec des dossiers vides d'anciens instantanés) : les autres sont montés par `mount_apfs -o ro,nobrowse -s com.apple.TimeMachine.<nom> <device>` dans `~/Library/Caches/MiniFinder/TimeMachine/<nom>`, sans droits admin. Toujours en lecture seule. Le montage reste actif jusqu'au redémarrage ou à l'éjection, et les dossiers `.backup` n'ouvrent jamais de fiche média.
+
+**11. Cartes flottantes**
+`floatingCard` (`Theme.swift`) détache du fond la barre du haut, la barre du bas, la sidebar et son pied (« Taille des icônes », 26 pt comme la barre du bas), la liste des partages NAS et chaque colonne : rayon 10, reflet haut, liseré, ombre, 14 pt d'écart. Chaque colonne porte un titre (`displayName`) au-dessus du filtre.
+
+**12. Dernière colonne toujours visible**
+À chaque changement de colonnes ou de largeur automatique, `fitWindow` élargit la fenêtre jusqu'à la largeur de l'écran, en la décalant vers la gauche si besoin. Elle ne rétrécit jamais seule et ne bouge pas en plein écran. Une fois l'écran rempli, l'aperçu prend la place restante (`previewWidth` : 340 pt minimum, 520 pt maximum, 340 pt pour une app) et `revealLastColumn` défile jusqu'au bout des colonnes, marge droite comprise. Piège : la largeur hors navigateur (`windowChromeWidth`) n'est mesurée que quand la mise en page est stable, sinon plusieurs changements rapprochés élargiraient la fenêtre plusieurs fois.
+
+---
+
+## Logique métier clé
+
+**Pile de colonnes**
+Le clic sur un dossier ajoute `.directory(url)` à la pile et vide `forwardStack`. Le clic "retour" dépile et pousse dans `forwardStack`. Le clic "avance" fait l'inverse. `selectedByColumn[index]` mémorise la sélection de chaque colonne.
+
+**Montage SMB**
+1. `NASCredentialStore.load(nasName:)` → credentials du fichier chiffré
+2. `smbutil view -a //user:pass@host` → liste des partages
+3. `NetFSMountURLSync` → montage sous `/Volumes/share`
+4. `MountedShare.mountURL` pointe vers le point de montage
+5. Vérification via `lstat()` que le point de montage est un répertoire valide
+
+**Transfert avec unicité**
+`uniqueDestination(url:)` ajoute un suffixe numéroté si le fichier de destination existe déjà (ex: `fichier (2).txt`).
+
+**Posters vidéo**
+`PosterService` utilise `QLThumbnailGenerator` puis `AVAssetImageGenerator` en fallback pour extraire une frame vidéo. Cache mémoire par chemin de fichier.
+
+**Découverte NAS**
+`NetworkDiscovery` browse `_smb._tcp.` en continu. Chaque service découvert est résolu en IP. Les doublons sont éliminés par nom. La résolution passe par `getaddrinfo` qui gère le mDNS `.local`.
+
+**Lot 5 — Renommage en lot, recherches sauvegardées et étagère**
+`BatchRenameView` propose quatre transformations génériques avec aperçu direct, détection des doublons et une seule `UndoOperation` de type `rename`; `MediaRenameView` reste dédié au renommage TMDB. `SavedSearchStore` persiste des critères nom/extension/date en JSON dans `UserDefaults`; la colonne active les applique sans indexer le contenu. `ShelfStore` persiste uniquement les chemins des références déposées dans l'étagère; « Copier ici » repasse par `planTransfer` et `TransferQueue`, donc conflits, progression, anti-veille et undo restent identiques aux transferts normaux.
+
+**Sidebar : sections réordonnables et volumes visibles**
+Les sections Favoris, Raccourcis et Volumes ont un ordre persistant (`sidebar.sectionOrder`) modifiable par glisser-déposer de leur en-tête. Les volumes actuellement montés sont affichés systématiquement; le sélecteur « Gérer… » n'est plus présenté. Les icônes des favoris utilisent une taille fixe réduite de 18 px.
+
+**Corrections visuelles**
+La barre haute « Mes favoris » utilise des boutons d'application de 36 × 36 px. Les volumes SMB identifiés par `SMBMountInventory` sont exclus de la section Volumes : seuls les volumes locaux y apparaissent; les partages NAS restent accessibles via la section NAS.
+
+**Tri étendu**
+`SortStore` gère aussi « Aucun » (ordre naturel), la catégorie d’application, la date de dernière ouverture (Spotlight `kMDItemLastUsedDate`) et la date d’ajout (`addedToDirectoryDate`). Les attributs Spotlight ne sont interrogés que pour les tris qui en ont besoin.
+
+**Montages Time Machine (cycle de vie)**
+`TimeMachineBackups` ne monte plus les instantanés lors du listage : `tmutil listbackups` fournit les noms, et un instantané n'est monté (`mount_apfs -o ro,nobrowse`) qu'à l'ouverture réelle de la sauvegarde. Les montages créés par MiniFinder sont suivis dans un registre et démontés sans forcer (`diskutil unmount`) à la sortie de la navigation Time Machine et à la fermeture de l'app. Au lancement, les points de montage résiduels du cache (`~/Library/Caches/MiniFinder/TimeMachine`) sont vérifiés (`statfs` → `com.apple.TimeMachine.*`) puis démontés ; seuls ceux créés par MiniFinder sont concernés. Le volume principal de sauvegarde et les montages d'autres applications ne sont jamais démontés, et aucune sauvegarde n'est supprimée.
+
+**Rafraîchissement des colonnes source**
+`FileSystemMutation` identifie les répertoires source et cible ; `applyFileSystemMutation` recharge les colonnes concernées, avec un second passage différé d'une seconde pour les montages SMB dont le cache peut renvoyer brièvement l'état antérieur. Les colonnes devenues invalides (dossier déplacé) sont fermées.
+
+**Sémantique du glisser**
+Le glisser interne (marqueur de pasteboard MiniFinder) est un déplacement par défaut, même inter-volumes : le moteur copie, valide, puis retire la source. ⌥ = copie ; glisser externe (Finder) ou source non modifiable = copie.

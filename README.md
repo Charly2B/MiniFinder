@@ -1,0 +1,36 @@
+# MiniFinder
+
+Explorateur de fichiers pour macOS, écrit en SwiftUI : navigation en colonnes, deux panneaux côte à côte, accès direct aux NAS (SMB), renommage en lot et sauvegardes Time Machine.
+
+Projet perso : je crée mes propres applications pour me simplifier la vie.
+
+## Ce que fait l'app
+
+- **Deux panneaux côte à côte**, chacun avec sa barre latérale, ses colonnes et sa barre d'état ; une poignée règle leur largeur.
+- **Navigation en colonnes** : titre et filtre par colonne, chemin cliquable, nombre d'éléments, sélection et espace libre.
+- **Barre latérale réordonnable** : raccourcis, favoris, disques, NAS. En haut : apps favorites et recherche dans tout le Mac (Spotlight).
+- **Aperçu** du fichier sélectionné. Pour un film ou un épisode : affiche, résumé, note, genres et distribution (base TMDB, clé personnelle à saisir).
+- **Copie par glisser** d'un panneau à l'autre : progression, vitesse, temps restant, Pause / Reprendre / Stop, file d'attente. Le Mac ne se met pas en veille pendant la copie.
+- **Conflits de noms** : Remplacer, Ignorer ou Garder les 2, avec tailles et dates, et « appliquer à tous les conflits ».
+- **⌘Z** annule déplacement, copie, renommage et mise à la corbeille, même après relance de l'app (historique de 20 opérations sur 24 h).
+- **Clic droit** complet, avec un ordre des commandes personnalisable.
+- **Renommer en lot** : remplacer un texte, préfixe / suffixe, séquence numérotée, casse. Aperçu, et doublons signalés.
+- **Renommage automatique des vidéos** via TMDB : « Titre (Année).ext », saison et épisode conservés pour les séries.
+- **Analyse de l'espace disque** et **comparaison de deux dossiers** (manquants, en trop, différents).
+- **NAS** détectés par Bonjour, montage SMB sans fenêtre système, identifiants demandés une seule fois et stockés chiffrés (AES-256-GCM) sur le Mac.
+- **Clavier façon Mac** : flèches, espace pour l'aperçu rapide, ⌘C / ⌘X / ⌘V, ⌘D, ⌘⌫, ⌘⇧N, ⌘⇧., ⌘⇧G.
+- **Time Machine** : les sauvegardes d'un disque Time Machine sont listées et se parcourent en lecture seule.
+
+## Construire
+
+Ouvrir `MiniFinder.xcodeproj` dans Xcode (macOS 26.2 ou plus récent), schéma **MiniFinder**.
+
+```bash
+xcodebuild test -project MiniFinder.xcodeproj -scheme MiniFinder -destination 'platform=macOS'
+```
+
+Architecture détaillée : [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Contact
+
+Une question, une idée ? ditel@wanadoo.fr

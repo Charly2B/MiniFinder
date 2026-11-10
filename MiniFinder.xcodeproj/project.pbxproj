@@ -1,0 +1,595 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3D10A0012F4A000000000001 /* MiniFinderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D10A0022F4A000000000001 /* MiniFinderTests.swift */; };
+		3D10A0042F4A000000000001 /* MiniFinderUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D10A0052F4A000000000001 /* MiniFinderUITests.swift */; };
+		6F80A0013AA0000000000001 /* NASConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F80A0023AA0000000000001 /* NASConnectionTests.swift */; };
+		6F80A0033AA0000000000001 /* NASDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F80A0043AA0000000000001 /* NASDiscoveryTests.swift */; };
+		6F80B0013AB0000000000001 /* DualPaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F80B0023AB0000000000001 /* DualPaneTests.swift */; };
+		6F80B0033AB0000000000001 /* NASPasswordTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F80B0043AB0000000000001 /* NASPasswordTests.swift */; };
+		6F80C0013AC0000000000001 /* ContextMenuOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F80C0023AC0000000000001 /* ContextMenuOrderTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		3DEB239C2F44F5A000152A6B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 3DEB23862F44F59E00152A6B /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3DEB238D2F44F59E00152A6B;
+			remoteInfo = MiniFinder;
+		};
+		3DEB23A62F44F5A000152A6B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 3DEB23862F44F59E00152A6B /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3DEB238D2F44F59E00152A6B;
+			remoteInfo = MiniFinder;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		3D10A0022F4A000000000001 /* MiniFinderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniFinderTests.swift; sourceTree = "<group>"; };
+		3D10A0052F4A000000000001 /* MiniFinderUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniFinderUITests.swift; sourceTree = "<group>"; };
+		3DEB238E2F44F59E00152A6B /* MiniFinder.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MiniFinder.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		3DEB239B2F44F5A000152A6B /* MiniFinderTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MiniFinderTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		3DEB23A52F44F5A000152A6B /* MiniFinderUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MiniFinderUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		6F80A0023AA0000000000001 /* NASConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NASConnectionTests.swift; sourceTree = "<group>"; };
+		6F80A0043AA0000000000001 /* NASDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NASDiscoveryTests.swift; sourceTree = "<group>"; };
+		6F80B0023AB0000000000001 /* DualPaneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DualPaneTests.swift; sourceTree = "<group>"; };
+		6F80B0043AB0000000000001 /* NASPasswordTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NASPasswordTests.swift; sourceTree = "<group>"; };
+		6F80C0023AC0000000000001 /* ContextMenuOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextMenuOrderTests.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		3D6FD8E02F49A84C00E40598 /* MiniFinder */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MiniFinder;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		3DEB238B2F44F59E00152A6B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3DEB23982F44F5A000152A6B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3DEB23A22F44F5A000152A6B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		3D10A0032F4A000000000001 /* MiniFinderTests */ = {
+			isa = PBXGroup;
+			children = (
+				3D10A0022F4A000000000001 /* MiniFinderTests.swift */,
+				6F80B0043AB0000000000001 /* NASPasswordTests.swift */,
+				6F80C0023AC0000000000001 /* ContextMenuOrderTests.swift */,
+				6F80B0023AB0000000000001 /* DualPaneTests.swift */,
+				6F80A0043AA0000000000001 /* NASDiscoveryTests.swift */,
+				6F80A0023AA0000000000001 /* NASConnectionTests.swift */,
+			);
+			path = MiniFinderTests;
+			sourceTree = "<group>";
+		};
+		3D10A0062F4A000000000001 /* MiniFinderUITests */ = {
+			isa = PBXGroup;
+			children = (
+				3D10A0052F4A000000000001 /* MiniFinderUITests.swift */,
+			);
+			path = MiniFinderUITests;
+			sourceTree = "<group>";
+		};
+		3DEB23852F44F59E00152A6B = {
+			isa = PBXGroup;
+			children = (
+				3D6FD8E02F49A84C00E40598 /* MiniFinder */,
+				3D10A0032F4A000000000001 /* MiniFinderTests */,
+				3D10A0062F4A000000000001 /* MiniFinderUITests */,
+				3DEB238F2F44F59E00152A6B /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		3DEB238F2F44F59E00152A6B /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				3DEB238E2F44F59E00152A6B /* MiniFinder.app */,
+				3DEB239B2F44F5A000152A6B /* MiniFinderTests.xctest */,
+				3DEB23A52F44F5A000152A6B /* MiniFinderUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3DEB238D2F44F59E00152A6B /* MiniFinder */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3DEB23AF2F44F5A000152A6B /* Build configuration list for PBXNativeTarget "MiniFinder" */;
+			buildPhases = (
+				3DEB238A2F44F59E00152A6B /* Sources */,
+				3DEB238B2F44F59E00152A6B /* Frameworks */,
+				3DEB238C2F44F59E00152A6B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				3D6FD8E02F49A84C00E40598 /* MiniFinder */,
+			);
+			name = MiniFinder;
+			packageProductDependencies = (
+			);
+			productName = MiniFinder;
+			productReference = 3DEB238E2F44F59E00152A6B /* MiniFinder.app */;
+			productType = "com.apple.product-type.application";
+		};
+		3DEB239A2F44F5A000152A6B /* MiniFinderTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3DEB23B22F44F5A000152A6B /* Build configuration list for PBXNativeTarget "MiniFinderTests" */;
+			buildPhases = (
+				3DEB23972F44F5A000152A6B /* Sources */,
+				3DEB23982F44F5A000152A6B /* Frameworks */,
+				3DEB23992F44F5A000152A6B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3DEB239D2F44F5A000152A6B /* PBXTargetDependency */,
+			);
+			name = MiniFinderTests;
+			packageProductDependencies = (
+			);
+			productName = MiniFinderTests;
+			productReference = 3DEB239B2F44F5A000152A6B /* MiniFinderTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		3DEB23A42F44F5A000152A6B /* MiniFinderUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3DEB23B52F44F5A000152A6B /* Build configuration list for PBXNativeTarget "MiniFinderUITests" */;
+			buildPhases = (
+				3DEB23A12F44F5A000152A6B /* Sources */,
+				3DEB23A22F44F5A000152A6B /* Frameworks */,
+				3DEB23A32F44F5A000152A6B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3DEB23A72F44F5A000152A6B /* PBXTargetDependency */,
+			);
+			name = MiniFinderUITests;
+			packageProductDependencies = (
+			);
+			productName = MiniFinderUITests;
+			productReference = 3DEB23A52F44F5A000152A6B /* MiniFinderUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		3DEB23862F44F59E00152A6B /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2620;
+				LastUpgradeCheck = 2620;
+				TargetAttributes = {
+					3DEB238D2F44F59E00152A6B = {
+						CreatedOnToolsVersion = 26.2;
+					};
+					3DEB239A2F44F5A000152A6B = {
+						CreatedOnToolsVersion = 26.2;
+						TestTargetID = 3DEB238D2F44F59E00152A6B;
+					};
+					3DEB23A42F44F5A000152A6B = {
+						CreatedOnToolsVersion = 26.2;
+						TestTargetID = 3DEB238D2F44F59E00152A6B;
+					};
+				};
+			};
+			buildConfigurationList = 3DEB23892F44F59E00152A6B /* Build configuration list for PBXProject "MiniFinder" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 3DEB23852F44F59E00152A6B;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 3DEB238F2F44F59E00152A6B /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				3DEB238D2F44F59E00152A6B /* MiniFinder */,
+				3DEB239A2F44F5A000152A6B /* MiniFinderTests */,
+				3DEB23A42F44F5A000152A6B /* MiniFinderUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		3DEB238C2F44F59E00152A6B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3DEB23992F44F5A000152A6B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3DEB23A32F44F5A000152A6B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		3DEB238A2F44F59E00152A6B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3DEB23972F44F5A000152A6B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3D10A0012F4A000000000001 /* MiniFinderTests.swift in Sources */,
+				6F80B0033AB0000000000001 /* NASPasswordTests.swift in Sources */,
+				6F80C0013AC0000000000001 /* ContextMenuOrderTests.swift in Sources */,
+				6F80B0013AB0000000000001 /* DualPaneTests.swift in Sources */,
+				6F80A0033AA0000000000001 /* NASDiscoveryTests.swift in Sources */,
+				6F80A0013AA0000000000001 /* NASConnectionTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3DEB23A12F44F5A000152A6B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3D10A0042F4A000000000001 /* MiniFinderUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		3DEB239D2F44F5A000152A6B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3DEB238D2F44F59E00152A6B /* MiniFinder */;
+			targetProxy = 3DEB239C2F44F5A000152A6B /* PBXContainerItemProxy */;
+		};
+		3DEB23A72F44F5A000152A6B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3DEB238D2F44F59E00152A6B /* MiniFinder */;
+			targetProxy = 3DEB23A62F44F5A000152A6B /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		3DEB23AD2F44F5A000152A6B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.2;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		3DEB23AE2F44F5A000152A6B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.2;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		3DEB23B02F44F5A000152A6B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = tt.MiniFinder;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		3DEB23B12F44F5A000152A6B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = tt.MiniFinder;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		3DEB23B32F44F5A000152A6B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = tt.MiniFinderTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MiniFinder.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MiniFinder";
+			};
+			name = Debug;
+		};
+		3DEB23B42F44F5A000152A6B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = tt.MiniFinderTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MiniFinder.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MiniFinder";
+			};
+			name = Release;
+		};
+		3DEB23B62F44F5A000152A6B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = tt.MiniFinderUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = MiniFinder;
+			};
+			name = Debug;
+		};
+		3DEB23B72F44F5A000152A6B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = tt.MiniFinderUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = MiniFinder;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		3DEB23892F44F59E00152A6B /* Build configuration list for PBXProject "MiniFinder" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3DEB23AD2F44F5A000152A6B /* Debug */,
+				3DEB23AE2F44F5A000152A6B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3DEB23AF2F44F5A000152A6B /* Build configuration list for PBXNativeTarget "MiniFinder" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3DEB23B02F44F5A000152A6B /* Debug */,
+				3DEB23B12F44F5A000152A6B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3DEB23B22F44F5A000152A6B /* Build configuration list for PBXNativeTarget "MiniFinderTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3DEB23B32F44F5A000152A6B /* Debug */,
+				3DEB23B42F44F5A000152A6B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3DEB23B52F44F5A000152A6B /* Build configuration list for PBXNativeTarget "MiniFinderUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3DEB23B62F44F5A000152A6B /* Debug */,
+				3DEB23B72F44F5A000152A6B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 3DEB23862F44F59E00152A6B /* Project object */;
+}

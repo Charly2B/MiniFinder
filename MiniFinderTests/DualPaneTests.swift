@@ -1,0 +1,1096 @@
+import XCTest
+import SwiftUI
+import AppKit
+import QuickLookUI
+@testable import MiniFinder
+
+/// Double de la seule frontière WindowServer : l'hôte XCTest peut rester
+/// inactif et refuser le focus aux fenêtres placées hors écran.
+@MainActor
+private final class DualPaneFocusTestWindow: NSWindow {
+    private static weak var focusedWindow: DualPaneFocusTestWindow?
+    private var hasTestFocus = false
+    override var isKeyWindow: Bool { hasTestFocus }
+
+    func assumeKeyFocus() {
+        Self.focusedWindow?.hasTestFocus = false
+        hasTestFocus = true
+        Self.focusedWindow = self
+    }
+
+    override func close() {
+        hasTestFocus = false
+        if Self.focusedWindow === self { Self.focusedWindow = nil }
+        super.close()
+    }
+}
+
+@MainActor
+private final class DualPaneFixture {
+    let suite = "MiniFinderDualPaneTests-\(UUID().uuidString)"
+    let defaults: UserDefaults
+    let directory: URL
+    let source: URL
+    let destination: URL
+    let sourceChild: URL
+    let destinationChild: URL
+    let requested: URL
+    let file: URL
+    let left: BrowserPaneState
+    let right: BrowserPaneState
+    let clipboard = FileClipboard(pasteboard: NSPasteboard.withUniqueName())
+    let hosting: NSHostingView<AnyView>
+    let window: NSWindow
+
+    init(simulatesWindowServerFocus: Bool = false) throws {
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set("[]", forKey: "sidebar.selectedVolumes")
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite).normalized
+        source = directory.appendingPathComponent("Source")
+        destination = directory.appendingPathComponent("Destination")
+        sourceChild = source.appendingPathComponent("Enfant gauche")
+        destinationChild = destination.appendingPathComponent("Enfant droit")
+        requested = directory.appendingPathComponent("Autre racine")
+        file = source.appendingPathComponent("Document.txt")
+        for url in [sourceChild, destinationChild, requested] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        try Data("Exemple".utf8).write(to: file)
+        left = BrowserPaneState(namespace: "left", defaults: defaults, rootURL: source, shouldRestoreNavigation: false)
+        right = BrowserPaneState(namespace: "right", defaults: defaults, rootURL: destination, shouldRestoreNavigation: false)
+        hosting = NSHostingView(rootView: AnyView(ContentView(left: left, right: right, clipboard: clipboard)
+            .environmentObject(ThemeStore()).defaultAppStorage(defaults)))
+        let frame = NSRect(x: -20000, y: -20000, width: 1600, height: 850)
+        if simulatesWindowServerFocus {
+            window = DualPaneFocusTestWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        } else {
+            window = NSWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        }
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.orderFront(nil)
+        (window as? DualPaneFocusTestWindow)?.assumeKeyFocus()
+    }
+
+    func makeKey() async {
+        (window as? DualPaneFocusTestWindow)?.assumeKeyFocus()
+        await waitUntil { window.isKeyWindow }
+    }
+
+    func close() {
+        window.close()
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    var coordinators: [ColumnTableView.Coordinator] {
+        func collect(_ view: NSView) -> [ColumnTableView.Coordinator] {
+            let own = (view as? NSTableView)?.dataSource as? ColumnTableView.Coordinator
+            return (own.map { [$0] } ?? []) + view.subviews.flatMap(collect)
+        }
+        return collect(hosting)
+    }
+
+    var paths: [String] { coordinators.map { $0.directory.path } }
+
+    func waitUntil(_ predicate: () -> Bool) async {
+        for _ in 0..<100 {
+            hosting.layoutSubtreeIfNeeded()
+            if predicate() { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    func post(_ name: Notification.Name, to state: BrowserPaneState) {
+        NotificationCenter.default.post(name: name, object: nil,
+                                        userInfo: [BrowserPaneContext.notificationKey: state.id])
+    }
+
+    func showViewport(width: CGFloat, manualWidths: [Double] = [300, 300, 300, 300],
+                      reportWidth: @escaping (CGFloat?, UUID) -> Void = { _, _ in }) throws {
+        let paths = [source, sourceChild,
+                     sourceChild.appendingPathComponent("Dossier suivant"),
+                     sourceChild.appendingPathComponent("Dossier suivant/Dernier dossier")]
+        for path in paths {
+            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        }
+        defaults.set(Dictionary(uniqueKeysWithValues: zip(paths.map(\.path), manualWidths)),
+                     forKey: "browserPane.viewport.manualColumnWidths")
+        let context = BrowserPaneContext(id: "viewport", namespace: "viewport", defaults: defaults,
+                                         sortStore: SortStore(namespace: "viewport", defaults: defaults),
+                                         reportContentWidth: reportWidth)
+        hosting.rootView = AnyView(HStack(spacing: 0) {
+            Color(.sRGB, red: 0, green: 1, blue: 0, opacity: 1)
+                .frame(width: BrowserPaneLayout.shareListWidth)
+            ColumnBrowserView(rootURL: .constant(source))
+                .environment(\.browserPane, context)
+                .frame(maxWidth: .infinity)
+        }
+        .environmentObject(ThemeStore())
+        .environmentObject(clipboard)
+        .environmentObject(FileTransferProgress())
+        .defaultAppStorage(defaults))
+        hosting.layoutSubtreeIfNeeded()
+        window.contentMinSize = NSSize(width: 1, height: 1)
+        window.minSize = NSSize(width: 1, height: 1)
+        resizeViewport(width: width)
+    }
+
+    func resizeViewport(width: CGFloat) {
+        window.setContentSize(NSSize(width: BrowserPaneLayout.shareListWidth + width, height: 500))
+    }
+}
+
+private final class SimulatedSnapshotCleanup: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+    func run() {
+        lock.lock()
+        value += 1
+        lock.unlock()
+    }
+}
+
+private final class RecordedTransferStarts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+
+    var order: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
+    }
+
+    func record(_ value: String) {
+        lock.lock()
+        values.append(value)
+        lock.unlock()
+    }
+}
+
+final class DualPaneTests: XCTestCase {
+    @MainActor
+    private func directoriesAreRevealedWhole(in fixture: DualPaneFixture, viewportWidth: CGFloat) -> Bool {
+        let scrolls = fixture.coordinators.compactMap(\.scrollView)
+        guard scrolls.count == fixture.coordinators.count, !scrolls.isEmpty else { return false }
+        let plan = ColumnViewportPlan(widths: scrolls.map { $0.bounds.width }, viewportWidth: viewportWidth,
+                                      spacing: BrowserPaneLayout.spacing)
+        guard let first = plan.firstVisibleIndex else { return false }
+        for (index, scroll) in scrolls.enumerated() {
+            if index < first {
+                if !scroll.visibleRect.isEmpty { return false }
+            } else if scroll.bounds.width <= viewportWidth - BrowserPaneLayout.spacing * 2 {
+                if abs(scroll.visibleRect.width - scroll.bounds.width) >= 1 { return false }
+            } else if abs(scroll.visibleRect.minX - scroll.bounds.minX) >= 1 || scroll.visibleRect.width <= 0 {
+                return false
+            }
+        }
+        return abs(fixture.hosting.convert(scrolls[first].bounds, from: scrolls[first]).minX
+                   - BrowserPaneLayout.shareListWidth - BrowserPaneLayout.spacing) < 1
+    }
+
+    @MainActor
+    func testColumnViewportPlanKeepsTheMaximalWholeSuffixAcrossBoundaryWidths() {
+        let exact: [([CGFloat], CGFloat, Int?, CGFloat)] = [
+            ([], 400, nil, 0), ([300], 0, nil, 0), ([300], 400, 0, 72),
+            ([300, 260], 400, 1, 112), ([300, 260], 602, 0, 0),
+            ([300, 260], 601, 1, 313), ([300, 260], 800, 0, 198),
+            ([300, 300, 260], 800, 1, 198), ([300, 800], 400, 1, 0)
+        ]
+        for (widths, viewport, first, padding) in exact {
+            let plan = ColumnViewportPlan(widths: widths, viewportWidth: viewport, spacing: 14)
+            XCTAssertEqual(plan.firstVisibleIndex, first, "\(widths), largeur \(viewport)")
+            XCTAssertEqual(plan.trailingPadding, padding, accuracy: 0.001)
+        }
+        // Mêmes contraintes pour dossiers, aperçus texte/image/vidéo et fiches d'apps.
+        let widthSets: [[CGFloat]] = [[160], [300], [800], [300, 260], [300, 300, 260],
+                                      [500, 220, 900], [260, 500, 340], [300, 520], [300, 340]]
+        for widths in widthSets {
+            for viewport: CGFloat in [260, 400, 601, 602, 650, 800, 1000, 1600] {
+                let plan = ColumnViewportPlan(widths: widths, viewportWidth: viewport, spacing: 14)
+                guard let first = plan.firstVisibleIndex else { XCTFail("Chaîne non vide sans cible"); continue }
+                let suffix = Array(widths[first...])
+                let used = suffix.reduce(0, +) + CGFloat(suffix.count - 1) * 14
+                let usable = viewport - 28
+                let prefix = widths[..<first].reduce(0, +) + CGFloat(first) * 14
+                let content = widths.reduce(0, +) + CGFloat(widths.count + 1) * 14 + plan.trailingPadding
+                XCTAssertLessThanOrEqual(prefix, max(0, content - viewport) + 0.001)
+                if used <= usable {
+                    XCTAssertEqual(used + plan.trailingPadding, usable, accuracy: 0.001)
+                    if first > 0 { XCTAssertGreaterThan(widths[first - 1] + 14 + used, usable) }
+                } else {
+                    XCTAssertEqual(first, widths.count - 1)
+                    XCTAssertEqual(plan.trailingPadding, 0)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testContentViewRendersTwoIndependentBrowsers() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        await fixture.waitUntil {
+            fixture.coordinators.count == 2
+                && fixture.coordinators.first?.items.contains(fixture.file) == true
+                && fixture.coordinators.last?.items.contains(fixture.destinationChild) == true
+        }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.destination.path])
+        func sidebars(in view: NSView) -> [SidebarDropReceiver.DropView] {
+            let own = (view as? SidebarDropReceiver.DropView).map { [$0] } ?? []
+            return own + view.subviews.flatMap { sidebars(in: $0) }
+        }
+        let frames = sidebars(in: fixture.hosting).map { fixture.hosting.convert($0.bounds, from: $0) }.sorted { $0.minX < $1.minX }
+        XCTAssertEqual(frames.count, 2)
+        if frames.count == 2, fixture.coordinators.count == 2,
+           let leftTable = fixture.coordinators[0].tableView,
+           let rightTable = fixture.coordinators[1].tableView {
+            let leftFrame = fixture.hosting.convert(leftTable.bounds, from: leftTable)
+            let rightFrame = fixture.hosting.convert(rightTable.bounds, from: rightTable)
+            XCTAssertEqual(leftFrame.minY, rightFrame.minY, accuracy: 1)
+            XCTAssertEqual(leftFrame.maxY, rightFrame.maxY, accuracy: 1)
+            XCTAssertLessThan(frames[0].maxX, leftFrame.minX)
+            XCTAssertGreaterThan(frames[1].minX, fixture.hosting.bounds.midX)
+            XCTAssertLessThan(frames[1].maxX, rightFrame.minX)
+        }
+        // Image de la vue de test, sans capture de l'écran de l'utilisateur.
+        if let image = fixture.hosting.bitmapImageRepForCachingDisplay(in: fixture.hosting.bounds) {
+            fixture.hosting.cacheDisplay(in: fixture.hosting.bounds, to: image)
+            if let png = image.representation(using: .png, properties: [:]) {
+                let path = "/Users/remyj/Documents/Codex/2026-10-26/on/work/2026-11-02-dual-pane/ui/dual-pane-render.png"
+                try? png.write(to: URL(fileURLWithPath: path))
+            }
+        }
+    }
+
+    @MainActor
+    func testOpeningDirectoryRevealsWholeColumnBesideFixedNeighbor() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        try fixture.showViewport(width: 400)
+        await fixture.waitUntil { fixture.paths == [fixture.source.path] }
+        try XCTUnwrap(fixture.coordinators.first).onOpen(fixture.sourceChild)
+        await fixture.waitUntil {
+            guard fixture.coordinators.count == 2,
+                  let scroll = fixture.coordinators.last?.tableView?.enclosingScrollView else { return false }
+            return abs(scroll.visibleRect.width - scroll.bounds.width) < 1
+        }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.sourceChild.path])
+        let previous = try XCTUnwrap(fixture.coordinators.first?.tableView?.enclosingScrollView)
+        let active = try XCTUnwrap(fixture.coordinators.last?.tableView?.enclosingScrollView)
+        XCTAssertTrue(previous.visibleRect.isEmpty, "L'ancien dossier ne doit pas rester visible sous forme de fine tranche")
+        XCTAssertEqual(active.visibleRect.width, active.bounds.width, accuracy: 1)
+        XCTAssertEqual(fixture.hosting.convert(active.bounds, from: active).minX,
+                       BrowserPaneLayout.shareListWidth + BrowserPaneLayout.spacing, accuracy: 1)
+    }
+
+    @MainActor
+    func testPaneAllocationGivesUnusedWidthToEitherSideWhenItsContentGrows() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        func widths() -> (left: CGFloat, right: CGFloat)? {
+            func sidebars(in view: NSView) -> [SidebarDropReceiver.DropView] {
+                let own = (view as? SidebarDropReceiver.DropView).map { [$0] } ?? []
+                return own + view.subviews.flatMap { sidebars(in: $0) }
+            }
+            let frames = sidebars(in: fixture.hosting).map { fixture.hosting.convert($0.bounds, from: $0) }
+                .sorted { $0.minX < $1.minX }
+            guard frames.count == 2 else { return nil }
+            let left = frames[1].minX - BrowserPaneLayout.spacing - BrowserPaneLayout.separatorWidth
+            return (left, fixture.hosting.bounds.width - BrowserPaneLayout.separatorWidth - left)
+        }
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        fixture.defaults.set([fixture.requested.path: 1000.0], forKey: "browserPane.right.manualColumnWidths")
+        fixture.right.rootURL = fixture.requested
+        await fixture.waitUntil { (widths().map { $0.right - $0.left } ?? 0) > 100 }
+        let rightDemand = try XCTUnwrap(widths())
+        XCTAssertGreaterThan(rightDemand.right, rightDemand.left + 100)
+
+        fixture.defaults.set([fixture.requested.path: 1000.0], forKey: "browserPane.left.manualColumnWidths")
+        fixture.left.rootURL = fixture.requested
+        fixture.right.rootURL = fixture.destination
+        await fixture.waitUntil { (widths().map { $0.left - $0.right } ?? 0) > 100 }
+        let leftDemand = try XCTUnwrap(widths())
+        XCTAssertGreaterThan(leftDemand.left, leftDemand.right + 100)
+    }
+
+    @MainActor
+    func testAutomaticPaneAllocationIsSymmetricAndNeverExceedsTheAvailableWidth() {
+        let nas = BrowserMode.nasShares(hostDisplayName: "Test", host: "test.invalid")
+        for mode in [BrowserMode.filesystem, nas] {
+            let layout = BrowserPaneLayout(sidebarIconSize: 22, leftMode: mode, rightMode: mode)
+            for available: CGFloat in [1280, 1440, 1600, 1894, 2600] {
+                for (left, right): (CGFloat, CGFloat) in [(288, 1200), (1200, 288), (1800, 1400), (288, 288)] {
+                    let result = layout.allocatedWidths(in: available, leftContent: left, rightContent: right)
+                    let mirrored = layout.allocatedWidths(in: available, leftContent: right, rightContent: left)
+                    XCTAssertEqual(result.left + result.right + BrowserPaneLayout.separatorWidth, available, accuracy: 0.001)
+                    XCTAssertEqual(result.left, mirrored.right, accuracy: 0.001)
+                    XCTAssertGreaterThan(result.left, 0)
+                    XCTAssertGreaterThan(result.right, 0)
+                    if available >= layout.minimumWidth(for: mode) * 2 + BrowserPaneLayout.separatorWidth {
+                        XCTAssertGreaterThanOrEqual(result.left, layout.minimumWidth(for: mode) - 0.001)
+                        XCTAssertGreaterThanOrEqual(result.right, layout.minimumWidth(for: mode) - 0.001)
+                    }
+                }
+            }
+        }
+        let layout = BrowserPaneLayout(sidebarIconSize: 22, leftMode: .filesystem, rightMode: nas)
+        let result = layout.allocatedWidths(in: 1894, leftContent: 288, rightContent: 1600)
+        XCTAssertEqual(result.left, layout.minimumWidth(for: .filesystem), accuracy: 0.001)
+        XCTAssertGreaterThan(result.right, result.left)
+        let manual = layout.allocatedWidths(in: 1894, leftContent: 288, rightContent: 1600, manualFraction: 0.5)
+        XCTAssertEqual(manual.left, manual.right, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testNaturalWidthReportsRejectOldSourcesAndResetForSearchAndModes() throws {
+        let suite = "MiniFinderDemandTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = BrowserPaneState(namespace: "test", defaults: defaults)
+        let oldGeneration = state.widthGeneration
+        let oldSource = UUID()
+        let source = UUID()
+        state.reportContentWidth(1000.2, source: oldSource, generation: oldGeneration)
+        XCTAssertEqual(state.contentWidth, 1001)
+        state.reportContentWidth(800, source: source, generation: oldGeneration)
+        state.reportContentWidth(nil, source: oldSource, generation: oldGeneration)
+        XCTAssertEqual(state.contentWidth, 800)
+        state.mode = .nasShares(hostDisplayName: "Test", host: "test.invalid")
+        state.reportContentWidth(2000, source: oldSource, generation: oldGeneration)
+        XCTAssertEqual(state.contentWidth, 288)
+        state.reportContentWidth(1200, source: source, generation: state.widthGeneration)
+        state.search.query = "recherche"
+        XCTAssertEqual(state.contentWidth, 288)
+        XCTAssertEqual(state.effectiveMode, .filesystem)
+        state.search.clear()
+        XCTAssertEqual(state.effectiveMode, state.mode)
+        state.reportContentWidth(900, source: source, generation: state.widthGeneration)
+        state.reportContentWidth(nil, source: source, generation: state.widthGeneration)
+        XCTAssertEqual(state.contentWidth, 288)
+    }
+
+    @MainActor
+    func testParentWindowSizingGrowsShrinksAndOnlyChangesItsOwnWindow() async throws {
+        let first = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 900, height: 450),
+                             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let other = NSWindow(contentRect: NSRect(x: -18000, y: -18000, width: 850, height: 420),
+                             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        first.isReleasedWhenClosed = false
+        other.isReleasedWhenClosed = false
+        defer { first.close(); other.close() }
+        let otherFrame = other.frame
+        let original = first.frame
+        let sizing = BrowserWindowSizingView.SizingView(frame: .zero)
+        sizing.minimumWidth = 600
+        let wide = min(CGFloat(1300), NSScreen.main?.visibleFrame.width ?? 1300)
+        sizing.desiredWidth = wide
+        try XCTUnwrap(first.contentView).addSubview(sizing)
+        for _ in 0..<100 {
+            if abs(first.frame.width - wide) < 1 { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(first.frame.width, wide, accuracy: 1)
+        sizing.desiredWidth = 700
+        sizing.requestFit()
+        for _ in 0..<100 {
+            if abs(first.frame.width - 700) < 1 { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(first.frame.width, 700, accuracy: 1)
+        XCTAssertEqual(first.frame.height, original.height)
+        XCTAssertEqual(first.frame.origin, original.origin)
+        XCTAssertEqual(other.frame, otherFrame)
+        let capped = BrowserWindowSizingView.SizingView.targetFrame(current: original, chromeWidth: 0,
+            minimumContentWidth: 1682, desiredContentWidth: 2500,
+            visibleFrame: NSRect(x: 100, y: 0, width: 1600, height: 1000), adjustsOrigin: true)
+        XCTAssertEqual(capped.width, 1600)
+        XCTAssertEqual(capped.minX, 100)
+        XCTAssertEqual(capped.height, original.height)
+    }
+
+    @MainActor
+    func testPreviewDemandDoesNotChangeWhenTheViewportIsResized() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let demand = BrowserPaneState(namespace: "measurement", defaults: fixture.defaults)
+        let generation = demand.widthGeneration
+        let preview = fixture.sourceChild.appendingPathComponent("Demande indépendante.txt")
+        try Data("Exemple".utf8).write(to: preview)
+        try fixture.showViewport(width: 400, reportWidth: { width, source in
+            demand.reportContentWidth(width, source: source, generation: generation)
+        })
+        await fixture.waitUntil { fixture.paths == [fixture.source.path] }
+        try XCTUnwrap(fixture.coordinators.last).onOpen(fixture.sourceChild)
+        await fixture.waitUntil { fixture.coordinators.count == 2 && demand.contentWidth == 642 }
+        try XCTUnwrap(fixture.coordinators.last).onOpen(preview)
+        await fixture.waitUntil { demand.contentWidth == 1176 }
+        XCTAssertEqual(demand.contentWidth, 1176)
+        for width: CGFloat in [260, 1000, 400] {
+            fixture.resizeViewport(width: width)
+            await fixture.waitUntil { abs(fixture.hosting.bounds.width - width - BrowserPaneLayout.shareListWidth) < 1 }
+            XCTAssertEqual(demand.contentWidth, 1176)
+        }
+        let before = ColumnViewportPlan(widths: [500, 300, 520], viewportWidth: 650, spacing: 14)
+        let after = ColumnViewportPlan(widths: [500, 300, 520], viewportWidth: 1000, spacing: 14)
+        let ids = ["ancienne", "intermédiaire", "aperçu"]
+        XCTAssertEqual(before.revealIndex(columnIDs: ids, preferredID: "ancienne"), 0)
+        XCTAssertEqual(after.revealIndex(columnIDs: ids, preferredID: "ancienne"), 0)
+        XCTAssertEqual(after.revealIndex(columnIDs: ids, preferredID: nil), after.firstVisibleIndex)
+    }
+
+    @MainActor
+    func testManualWidthsAndHorizontalHistorySurviveRevealAndViewportResize() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        try fixture.showViewport(width: 650, manualWidths: [500, 220, 900])
+        let next = fixture.sourceChild.appendingPathComponent("Dossier suivant")
+        await fixture.waitUntil { fixture.paths == [fixture.source.path] }
+        try XCTUnwrap(fixture.coordinators.last).onOpen(fixture.sourceChild)
+        await fixture.waitUntil { fixture.coordinators.count == 2 && directoriesAreRevealedWhole(in: fixture, viewportWidth: 650) }
+        XCTAssertTrue(directoriesAreRevealedWhole(in: fixture, viewportWidth: 650))
+        try XCTUnwrap(fixture.coordinators.last).onOpen(next)
+        await fixture.waitUntil { fixture.coordinators.count == 3 && directoriesAreRevealedWhole(in: fixture, viewportWidth: 650) }
+        XCTAssertTrue(directoriesAreRevealedWhole(in: fixture, viewportWidth: 650))
+        for width: CGFloat in [400, 1000, 260, 1600, 400] {
+            fixture.resizeViewport(width: width)
+            await fixture.waitUntil { directoriesAreRevealedWhole(in: fixture, viewportWidth: width) }
+            XCTAssertTrue(directoriesAreRevealedWhole(in: fixture, viewportWidth: width), "Largeur \(width)")
+        }
+        XCTAssertEqual(fixture.coordinators.compactMap { $0.scrollView?.bounds.width }, [500, 220, 900])
+
+        let active = try XCTUnwrap(fixture.coordinators.last?.scrollView)
+        var ancestor = active.superview
+        var horizontal: NSScrollView?
+        while let view = ancestor {
+            if let scroll = view as? NSScrollView, scroll.hasHorizontalScroller { horizontal = scroll; break }
+            ancestor = view.superview
+        }
+        let rail = try XCTUnwrap(horizontal, "Le défilement horizontal natif doit rester accessible")
+        rail.contentView.scroll(to: .zero)
+        rail.reflectScrolledClipView(rail.contentView)
+        await fixture.waitUntil { fixture.coordinators.first?.scrollView?.visibleRect.isEmpty == false }
+        XCTAssertFalse(try XCTUnwrap(fixture.coordinators.first?.scrollView).visibleRect.isEmpty)
+        let end = max(0, try XCTUnwrap(rail.documentView).bounds.width - rail.contentView.bounds.width)
+        rail.contentView.scroll(to: NSPoint(x: end, y: 0))
+        rail.reflectScrolledClipView(rail.contentView)
+        await fixture.waitUntil { active.visibleRect.minX > 1 }
+        XCTAssertGreaterThan(active.visibleRect.minX, 1, "Une colonne manuelle large reste parcourable jusqu'à son bord droit")
+    }
+
+    @MainActor
+    func testLateAutomaticWidthsAndBackForwardRecomputeWholeColumnReveal() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        try fixture.showViewport(width: 800, manualWidths: [])
+        let next = fixture.sourceChild.appendingPathComponent("Dossier suivant")
+        await fixture.waitUntil { fixture.paths == [fixture.source.path] }
+        try XCTUnwrap(fixture.coordinators.last).onOpen(fixture.sourceChild)
+        await fixture.waitUntil {
+            fixture.coordinators.count == 2
+                && fixture.coordinators.first?.items.contains(fixture.file) == true
+                && fixture.coordinators.last?.items.contains(next) == true
+                && directoriesAreRevealedWhole(in: fixture, viewportWidth: 800)
+        }
+        let source = try XCTUnwrap(fixture.coordinators.first)
+        let initialWidth = try XCTUnwrap(source.scrollView).bounds.width
+        let longFile = fixture.source.appendingPathComponent(String(repeating: "Largeur automatique ", count: 6) + ".txt")
+        try Data("Largeur calculée après le premier rendu".utf8).write(to: longFile)
+        source.reload(directory: fixture.source)
+        await fixture.waitUntil {
+            source.items.contains { $0.normalized.path == longFile.normalized.path }
+                && (source.scrollView?.bounds.width ?? 0) > initialWidth + 100
+                && directoriesAreRevealedWhole(in: fixture, viewportWidth: 800)
+        }
+        XCTAssertTrue(source.items.contains { $0.normalized.path == longFile.normalized.path })
+        XCTAssertGreaterThan(try XCTUnwrap(source.scrollView).bounds.width, initialWidth + 100)
+        XCTAssertTrue(directoriesAreRevealedWhole(in: fixture, viewportWidth: 800))
+        try XCTUnwrap(fixture.coordinators.last).onOpen(next)
+        await fixture.waitUntil { fixture.coordinators.count == 3 && directoriesAreRevealedWhole(in: fixture, viewportWidth: 800) }
+        NotificationCenter.default.post(name: .navigateBack, object: nil,
+                                        userInfo: [BrowserPaneContext.notificationKey: "viewport"])
+        await fixture.waitUntil { fixture.coordinators.count == 2 && directoriesAreRevealedWhole(in: fixture, viewportWidth: 800) }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.sourceChild.path])
+        NotificationCenter.default.post(name: .navigateForward, object: nil,
+                                        userInfo: [BrowserPaneContext.notificationKey: "viewport"])
+        await fixture.waitUntil { fixture.coordinators.count == 3 && directoriesAreRevealedWhole(in: fixture, viewportWidth: 800) }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.sourceChild.path, next.path])
+        XCTAssertTrue(directoriesAreRevealedWhole(in: fixture, viewportWidth: 800))
+    }
+
+    @MainActor
+    func testNarrowBrowserRevealsPreviewWithoutAPartialDirectoryBesideFixedNeighbor() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let preview = fixture.sourceChild.appendingPathComponent("Aperçu local.txt")
+        try Data("Aperçu local sans accès réseau".utf8).write(to: preview)
+        try fixture.showViewport(width: 400)
+        await fixture.waitUntil { fixture.coordinators.count == 1 }
+        try XCTUnwrap(fixture.coordinators.first).onOpen(fixture.sourceChild)
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        let baseline = try XCTUnwrap(fixture.hosting.bitmapImageRepForCachingDisplay(in: fixture.hosting.bounds))
+        fixture.hosting.cacheDisplay(in: fixture.hosting.bounds, to: baseline)
+        try XCTUnwrap(fixture.coordinators.last).onOpen(preview)
+        func hasPreview(in view: NSView) -> Bool {
+            String(describing: type(of: view)).contains("QLPreviewView") || view.subviews.contains { hasPreview(in: $0) }
+        }
+        await fixture.waitUntil {
+            hasPreview(in: fixture.hosting)
+                && (fixture.coordinators.last?.tableView?.visibleRect.width ?? .infinity) < 100
+        }
+        XCTAssertTrue(hasPreview(in: fixture.hosting))
+        let lastTable = try XCTUnwrap(fixture.coordinators.last?.tableView)
+        XCTAssertTrue(lastTable.visibleRect.isEmpty,
+                      "Un aperçu plus large doit remplacer la fine tranche de répertoire au bord du navigateur étroit")
+        // Le voisin fixe représente la liste NAS ; les colonnes défilées ne doivent pas le recouvrir.
+        let bitmap = try XCTUnwrap(fixture.hosting.bitmapImageRepForCachingDisplay(in: fixture.hosting.bounds))
+        fixture.hosting.cacheDisplay(in: fixture.hosting.bounds, to: bitmap)
+        let scaleX = CGFloat(bitmap.pixelsWide) / fixture.hosting.bounds.width
+        let scaleY = CGFloat(bitmap.pixelsHigh) / fixture.hosting.bounds.height
+        var coveredSamples = 0
+        for x in stride(from: 32, through: 220, by: 12) {
+            for y in stride(from: 80, through: 400, by: 20) {
+                let pixelX = Int(CGFloat(x) * scaleX)
+                let pixelY = Int(CGFloat(y) * scaleY)
+                let before = try XCTUnwrap(baseline.colorAt(x: pixelX, y: pixelY)?.usingColorSpace(.sRGB))
+                let after = try XCTUnwrap(bitmap.colorAt(x: pixelX, y: pixelY)?.usingColorSpace(.sRGB))
+                if abs(before.redComponent - after.redComponent) > 0.02
+                    || abs(before.greenComponent - after.greenComponent) > 0.02
+                    || abs(before.blueComponent - after.blueComponent) > 0.02 {
+                    coveredSamples += 1
+                }
+            }
+        }
+        XCTAssertEqual(coveredSamples, 0, "Le contenu horizontal déborde sur son voisin fixe")
+        if let png = bitmap.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: "/Users/remyj/Documents/Codex/2026-10-26/on/work/2026-11-02-dual-pane/ui/nas-viewport-reproduction.png"))
+        }
+        let image = fixture.sourceChild.appendingPathComponent("Image locale.png")
+        let imageBitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
+                                                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                        isPlanar: false, colorSpaceName: .deviceRGB,
+                                                        bytesPerRow: 0, bitsPerPixel: 0))
+        for x in 0..<2 { for y in 0..<2 { imageBitmap.setColor(.red, atX: x, y: y) } }
+        try XCTUnwrap(imageBitmap.representation(using: .png, properties: [:])).write(to: image)
+        func previewPath(in view: NSView) -> String? {
+            if let item = (view as? QLPreviewView)?.previewItem as? NSURL { return item.path }
+            return view.subviews.lazy.compactMap { previewPath(in: $0) }.first
+        }
+        try XCTUnwrap(fixture.coordinators.last).onOpen(image)
+        await fixture.waitUntil { previewPath(in: fixture.hosting) == image.path && lastTable.visibleRect.isEmpty }
+        XCTAssertEqual(previewPath(in: fixture.hosting), image.path)
+        XCTAssertTrue(lastTable.visibleRect.isEmpty)
+
+        let app = fixture.sourceChild.appendingPathComponent("Fiche locale.app")
+        let contents = app.appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleName": "Fiche locale",
+                                                              "CFBundleIdentifier": "test.minifinder.fixture"],
+                                            format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
+        try XCTUnwrap(fixture.coordinators.last).onOpen(app)
+        await fixture.waitUntil { !hasPreview(in: fixture.hosting) && lastTable.visibleRect.isEmpty }
+        XCTAssertFalse(hasPreview(in: fixture.hosting), "La fiche d'app remplace l'aperçu Quick Look")
+        XCTAssertTrue(lastTable.visibleRect.isEmpty)
+    }
+
+    @MainActor
+    func testChangingRootAndSearchOnlyChangesTheChosenPane() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        fixture.left.rootURL = fixture.requested
+        await fixture.waitUntil { fixture.paths.first == fixture.requested.path }
+        XCTAssertEqual(fixture.paths, [fixture.requested.path, fixture.destination.path])
+        fixture.left.search.query = "recherche gauche"
+        await fixture.waitUntil { fixture.coordinators.count == 1 }
+        XCTAssertEqual(fixture.paths, [fixture.destination.path])
+        XCTAssertEqual(fixture.right.search.query, "")
+        fixture.left.search.clear()
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        XCTAssertEqual(fixture.paths, [fixture.requested.path, fixture.destination.path])
+    }
+
+    @MainActor
+    func testBackAndForwardNotificationsAffectOnlyTheirPaneAndItsHistory() async throws {
+        let fixture = try DualPaneFixture(simulatesWindowServerFocus: true)
+        defer { fixture.close() }
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        let leftTable = try XCTUnwrap(fixture.coordinators.first)
+        let rightTable = try XCTUnwrap(fixture.coordinators.last)
+        leftTable.onOpen(fixture.sourceChild)
+        rightTable.onOpen(fixture.destinationChild)
+        await fixture.waitUntil { fixture.coordinators.count == 4 && fixture.left.history.canGoBack && fixture.right.history.canGoBack }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.sourceChild.path, fixture.destination.path, fixture.destinationChild.path])
+
+        fixture.post(.navigateBack, to: fixture.left)
+        await fixture.waitUntil { fixture.coordinators.count == 3 && fixture.left.history.canGoForward }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.destination.path, fixture.destinationChild.path])
+        XCTAssertFalse(fixture.left.history.canGoBack)
+        XCTAssertTrue(fixture.left.history.canGoForward)
+        XCTAssertTrue(fixture.right.history.canGoBack)
+        XCTAssertFalse(fixture.right.history.canGoForward)
+
+        fixture.post(.navigateForward, to: fixture.left)
+        await fixture.waitUntil { fixture.coordinators.count == 4 }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.sourceChild.path, fixture.destination.path, fixture.destinationChild.path])
+
+        // Un focus AppKit à droite dirige aussi les commandes sans identifiant.
+        let rightRoot = try XCTUnwrap(fixture.coordinators.first { $0.directory.path == fixture.destination.path })
+        let rightView = try XCTUnwrap(rightRoot.tableView)
+        XCTAssertTrue(fixture.window.makeFirstResponder(rightView))
+        await fixture.waitUntil { rightRoot.pane.isActive }
+        await fixture.makeKey()
+        XCTAssertTrue(fixture.window.isKeyWindow)
+        NotificationCenter.default.post(name: .navigateBack, object: nil)
+        await fixture.waitUntil { fixture.coordinators.count == 3 }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.sourceChild.path, fixture.destination.path])
+        XCTAssertTrue(fixture.left.history.canGoBack)
+        XCTAssertFalse(fixture.right.history.canGoBack)
+    }
+
+    @MainActor
+    func testUntargetedCommandsOnlyReachTheKeyWindow() async throws {
+        let front = try DualPaneFixture(simulatesWindowServerFocus: true)
+        defer { front.close() }
+        let background = try DualPaneFixture(simulatesWindowServerFocus: true)
+        defer { background.close() }
+        await front.waitUntil { front.coordinators.count == 2 }
+        await background.waitUntil { background.coordinators.count == 2 }
+        try XCTUnwrap(front.coordinators.first).onOpen(front.sourceChild)
+        try XCTUnwrap(background.coordinators.first).onOpen(background.sourceChild)
+        await front.waitUntil { front.coordinators.count == 3 }
+        await background.waitUntil { background.coordinators.count == 3 }
+        await front.makeKey()
+        XCTAssertTrue(front.window.isKeyWindow)
+        XCTAssertFalse(background.window.isKeyWindow)
+        NotificationCenter.default.post(name: .navigateBack, object: nil)
+        await front.waitUntil { front.coordinators.count == 2 }
+        XCTAssertEqual(front.paths, [front.source.path, front.destination.path])
+        XCTAssertEqual(background.paths, [background.source.path, background.sourceChild.path, background.destination.path])
+    }
+
+    @MainActor
+    func testWindowKeyboardShortcutsReachOnlyTheFocusedPane() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        let left = try XCTUnwrap(fixture.coordinators.first)
+        let right = try XCTUnwrap(fixture.coordinators.last)
+        left.onOpen(fixture.sourceChild)
+        right.onOpen(fixture.destinationChild)
+        await fixture.waitUntil { fixture.coordinators.count == 4 }
+        let rightView = try XCTUnwrap(right.tableView)
+        XCTAssertTrue(fixture.window.makeFirstResponder(rightView))
+        await fixture.waitUntil { right.pane.isActive }
+        let back = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: fixture.window.windowNumber, context: nil,
+            characters: "[", charactersIgnoringModifiers: "[", isARepeat: false, keyCode: 33))
+        XCTAssertTrue(fixture.window.performKeyEquivalent(with: back))
+        await fixture.waitUntil { fixture.coordinators.count == 3 }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.sourceChild.path, fixture.destination.path])
+        let forward = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: fixture.window.windowNumber, context: nil,
+            characters: "]", charactersIgnoringModifiers: "]", isARepeat: false, keyCode: 30))
+        XCTAssertTrue(fixture.window.performKeyEquivalent(with: forward))
+        await fixture.waitUntil { fixture.coordinators.count == 4 }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.sourceChild.path, fixture.destination.path, fixture.destinationChild.path])
+    }
+
+    @MainActor
+    func testCutAndCopyUseTheSameClipboardAcrossPanes() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        let left = try XCTUnwrap(fixture.coordinators.first)
+        let right = try XCTUnwrap(fixture.coordinators.last)
+        left.onCut([fixture.file])
+        XCTAssertTrue(right.canPaste())
+        XCTAssertEqual(fixture.clipboard.items, [fixture.file])
+        XCTAssertEqual(fixture.clipboard.mode, .cut)
+        right.onCopy([fixture.destinationChild])
+        XCTAssertTrue(left.canPaste())
+        XCTAssertEqual(fixture.clipboard.items, [fixture.destinationChild])
+        XCTAssertEqual(fixture.clipboard.mode, .copy)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.file.path))
+    }
+
+    @MainActor
+    func testTransferQueueStartsEveryWaitingJobInFIFOOrder() async {
+        let queue = TransferQueue.shared
+        XCTAssertNil(queue.current)
+        XCTAssertTrue(queue.waiting.isEmpty)
+        guard queue.current == nil, queue.waiting.isEmpty else { return }
+        let starts = RecordedTransferStarts()
+        let firstStarted = expectation(description: "Premier transfert démarré")
+        let secondStarted = expectation(description: "Deuxième transfert démarré")
+        let thirdStarted = expectation(description: "Troisième transfert démarré")
+        let first = TransferQueue.Job(title: "Premier", detail: "Test FIFO", canPause: false, canStop: false, token: TransferToken())
+        let second = TransferQueue.Job(title: "Deuxième", detail: "Test FIFO", canPause: false, canStop: false, token: TransferToken())
+        let third = TransferQueue.Job(title: "Troisième", detail: "Test FIFO", canPause: false, canStop: false, token: TransferToken())
+        queue.enqueue(first) { starts.record("premier"); firstStarted.fulfill() }
+        queue.enqueue(second) { starts.record("deuxième"); secondStarted.fulfill() }
+        queue.enqueue(third) { starts.record("troisième"); thirdStarted.fulfill() }
+        XCTAssertEqual(queue.current?.id, first.id)
+        XCTAssertEqual(queue.waiting.map(\.id), [second.id, third.id])
+        await fulfillment(of: [firstStarted], timeout: 2)
+        XCTAssertEqual(starts.order, ["premier"])
+
+        queue.finishedCurrent()
+        XCTAssertEqual(queue.current?.id, second.id)
+        XCTAssertEqual(queue.waiting.map(\.id), [third.id])
+        await fulfillment(of: [secondStarted], timeout: 2)
+        XCTAssertEqual(starts.order, ["premier", "deuxième"])
+
+        queue.finishedCurrent()
+        XCTAssertEqual(queue.current?.id, third.id)
+        XCTAssertTrue(queue.waiting.isEmpty)
+        await fulfillment(of: [thirdStarted], timeout: 2)
+        XCTAssertEqual(starts.order, ["premier", "deuxième", "troisième"])
+
+        queue.finishedCurrent()
+        XCTAssertNil(queue.current)
+        XCTAssertTrue(queue.waiting.isEmpty)
+    }
+
+    @MainActor
+    private func requireIsolatedTransferHome() throws {
+        // Les vrais transferts écrivent l'historique : lancer ce test dans un home isolé.
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["MINIFINDER_FILE_TRANSFER_TESTS"] == "1"
+                          && environment["CFFIXED_USER_HOME"] != nil)
+        let isolatedHome = try XCTUnwrap(environment["CFFIXED_USER_HOME"])
+        let support = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+        let homePath = URL(fileURLWithPath: isolatedHome).standardizedFileURL.path
+        try XCTSkipUnless(support.standardizedFileURL.path.hasPrefix(homePath + "/"))
+    }
+
+    @MainActor
+    func testClipboardConsumesOnlyTheMatchingCutAndKeepsExternalOrNewCopies() {
+        let board = NSPasteboard.withUniqueName()
+        let clipboard = FileClipboard(pasteboard: board)
+        let a = URL(fileURLWithPath: "/tmp/source/A.txt")
+        let b = URL(fileURLWithPath: "/tmp/source/B.txt")
+        let external = URL(fileURLWithPath: "/tmp/source/Finder.txt")
+        clipboard.setCut([a, b])
+        let original = clipboard.snapshot()
+        clipboard.consumeCut(original, moved: [a])
+        XCTAssertEqual(clipboard.items, [b])
+        XCTAssertEqual(clipboard.mode, .cut)
+
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([external as NSURL]))
+        clipboard.consumeCut(original, moved: [b])
+        XCTAssertEqual(clipboard.items.map(\.path), [external.path])
+        XCTAssertEqual(clipboard.mode, .copy)
+
+        clipboard.setCut([b])
+        let next = clipboard.snapshot()
+        clipboard.setCopy([a])
+        clipboard.consumeCut(next, moved: [b])
+        XCTAssertEqual(clipboard.items, [a])
+        clipboard.setCut([b])
+        clipboard.consumeCut(clipboard.snapshot(), moved: [b])
+        XCTAssertFalse(clipboard.hasItems)
+        XCTAssertFalse(board.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]))
+    }
+
+    @MainActor
+    func testMixedConflictPlansKeepUncontestedItemsInOrder() throws {
+        let source = URL(fileURLWithPath: "/tmp/source", isDirectory: true)
+        let target = URL(fileURLWithPath: "/tmp/target", isDirectory: true)
+        let a = source.appendingPathComponent("A.txt")
+        let b = source.appendingPathComponent("B.txt")
+        let c = source.appendingPathComponent("C.txt")
+        let entries: [ColumnBrowserView.TransferCandidate] = [
+            (a, target.appendingPathComponent("A.txt")), (b, nil), (c, target.appendingPathComponent("C.txt"))
+        ]
+        var prompts = 0
+        let ignored = try XCTUnwrap(ColumnBrowserView.resolveTransferCandidates(entries) { _, _, count in
+            prompts += 1
+            XCTAssertEqual(count, 2)
+            return (.ignore, true)
+        })
+        XCTAssertEqual(prompts, 1)
+        XCTAssertEqual(ignored.map(\.source), [b])
+        let replaced = try XCTUnwrap(ColumnBrowserView.resolveTransferCandidates(entries) { _, _, _ in (.replace, true) })
+        XCTAssertEqual(replaced.map(\.source), [a, b, c])
+        XCTAssertNil(replaced[1].forcedDestination)
+        XCTAssertNil(ColumnBrowserView.resolveTransferCandidates(entries) { _, _, _ in (.cancel, false) })
+    }
+
+    @MainActor
+    func testReplacingACopyInvalidatesOldUndoInBothPanesAndAfterReopening() throws {
+        try requireIsolatedTransferHome()
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let destination = fixture.destination.appendingPathComponent(fixture.file.lastPathComponent)
+        let store = UndoStore()
+        let label = "Copie remplacée \(UUID())"
+        let operation = UndoOperation(kind: .copy, items: [PathPair(source: fixture.file, destination: destination)])
+        try Data("Ancienne copie".utf8).write(to: destination)
+        store.record(label: label, operation: operation)
+        let otherPane = UndoStore()
+        XCTAssertEqual(store.lastActionLabel, label)
+        XCTAssertEqual(otherPane.lastActionLabel, label)
+
+        let replacement = Data("Nouveau fichier".utf8)
+        try replacement.write(to: destination, options: .atomic)
+        UndoStore.invalidateReplacements([destination])
+
+        XCTAssertNotEqual(store.lastActionLabel, label)
+        XCTAssertNotEqual(otherPane.lastActionLabel, label)
+        XCTAssertNotEqual(UndoStore().lastActionLabel, label)
+        XCTAssertEqual(try Data(contentsOf: destination), replacement)
+    }
+
+    @MainActor
+    func testCutBetweenPanesClosesMovedBranchAndPreservesNewCopy() async throws {
+        try requireIsolatedTransferHome()
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        let left = try XCTUnwrap(fixture.coordinators.first)
+        let right = try XCTUnwrap(fixture.coordinators.last)
+        left.onOpen(fixture.sourceChild)
+        right.onOpen(fixture.destinationChild)
+        await fixture.waitUntil { fixture.coordinators.count == 4 }
+        let destination = try XCTUnwrap(fixture.coordinators.last { $0.directory.path == fixture.destinationChild.path })
+        let moved = fixture.destinationChild.appendingPathComponent(fixture.sourceChild.lastPathComponent)
+        left.onCut([fixture.sourceChild])
+        destination.onPaste(fixture.destinationChild)
+        left.onCopy([fixture.file])
+        await fixture.waitUntil {
+            TransferQueue.shared.current == nil && TransferQueue.shared.waiting.isEmpty
+                && !fixture.paths.contains(fixture.sourceChild.path)
+                && destination.items.contains { $0.normalized.path == moved.normalized.path }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.sourceChild.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.path))
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.destination.path, fixture.destinationChild.path])
+        XCTAssertTrue(destination.items.contains { $0.normalized.path == moved.normalized.path })
+        XCTAssertEqual(fixture.clipboard.items, [fixture.file])
+        XCTAssertEqual(fixture.clipboard.mode, .copy)
+    }
+
+    @MainActor
+    func testDeletedAncestorPrunesOpenAndForwardBranchesAndResetsOtherRoot() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let descendant = fixture.sourceChild.appendingPathComponent("Sous-dossier", isDirectory: true)
+        try FileManager.default.createDirectory(at: descendant, withIntermediateDirectories: true)
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        try XCTUnwrap(fixture.coordinators.first).onOpen(fixture.sourceChild)
+        fixture.right.rootURL = fixture.sourceChild
+        await fixture.waitUntil { fixture.paths == [fixture.source.path, fixture.sourceChild.path, fixture.sourceChild.path] }
+        try XCTUnwrap(fixture.coordinators.first { $0.directory.path == fixture.sourceChild.path }).onOpen(descendant)
+        await fixture.waitUntil { fixture.paths.contains(descendant.path) }
+        fixture.post(.navigateBack, to: fixture.left)
+        await fixture.waitUntil { fixture.left.history.canGoForward }
+        XCTAssertTrue(fixture.left.history.canGoForward)
+
+        try FileManager.default.removeItem(at: fixture.sourceChild)
+        FileSystemMutation(directories: [fixture.source], removed: [fixture.sourceChild]).publish()
+        await fixture.waitUntil { fixture.paths == [fixture.source.path, fixture.source.path] }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.source.path])
+        XCTAssertFalse(fixture.left.history.canGoForward)
+        XCTAssertEqual(fixture.right.rootURL.path, fixture.source.path)
+    }
+
+    @MainActor
+    func testLateFolderProbeDoesNotReplaceTheLatestApplicationPreview() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let application = fixture.source.appendingPathComponent("Aperçu local.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: application, withIntermediateDirectories: true)
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        let left = try XCTUnwrap(fixture.coordinators.first)
+        left.onOpen(fixture.sourceChild) // Le résultat ne peut revenir sur le main avant l'intention suivante.
+        left.onOpen(application)         // L'aperçu d'app est construit de façon synchrone.
+        await fixture.waitUntil { fixture.paths.contains(fixture.sourceChild.path) }
+        XCTAssertEqual(fixture.paths, [fixture.source.path, fixture.destination.path])
+        XCTAssertTrue(fixture.left.history.canGoBack)
+    }
+
+    @MainActor
+    func testCopyAndPasteTransfersFilesInBothDirectionsWithoutRemovingOriginals() async throws {
+        try requireIsolatedTransferHome()
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let leftData = Data("Contenu provenant de gauche".utf8)
+        let rightData = Data("Autre contenu provenant de droite".utf8)
+        let rightFile = fixture.destination.appendingPathComponent("Retour.txt")
+        let nestedFile = fixture.sourceChild.appendingPathComponent("Sous-dossier/Document imbriqué.txt")
+        let nestedData = Data("Contenu du sous-dossier".utf8)
+        try leftData.write(to: fixture.file)
+        try rightData.write(to: rightFile)
+        try FileManager.default.createDirectory(at: nestedFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try nestedData.write(to: nestedFile)
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        let left = try XCTUnwrap(fixture.coordinators.first)
+        let right = try XCTUnwrap(fixture.coordinators.last)
+        let copiedLeftFile = fixture.destination.appendingPathComponent(fixture.file.lastPathComponent)
+        let copiedNestedFile = fixture.destination.appendingPathComponent("Enfant gauche/Sous-dossier/Document imbriqué.txt")
+        let copiedRightFile = fixture.source.appendingPathComponent(rightFile.lastPathComponent)
+
+        left.onCopy([fixture.file, fixture.sourceChild])
+        XCTAssertTrue(right.canPaste())
+        right.onPaste(fixture.destination)
+        await fixture.waitUntil {
+            (try? Data(contentsOf: copiedLeftFile)) == leftData
+                && (try? Data(contentsOf: copiedNestedFile)) == nestedData
+                && TransferQueue.shared.current == nil && TransferQueue.shared.waiting.isEmpty
+        }
+        XCTAssertEqual(try? Data(contentsOf: copiedLeftFile), leftData)
+        XCTAssertEqual(try? Data(contentsOf: copiedNestedFile), nestedData)
+
+        right.onCopy([rightFile])
+        XCTAssertTrue(left.canPaste())
+        left.onPaste(fixture.source)
+        await fixture.waitUntil {
+            (try? Data(contentsOf: copiedRightFile)) == rightData
+                && TransferQueue.shared.current == nil && TransferQueue.shared.waiting.isEmpty
+        }
+        XCTAssertEqual(try? Data(contentsOf: copiedRightFile), rightData)
+        XCTAssertEqual(try? Data(contentsOf: fixture.file), leftData)
+        XCTAssertEqual(try? Data(contentsOf: rightFile), rightData)
+        XCTAssertEqual(try? Data(contentsOf: nestedFile), nestedData)
+        // Ne supprimer la fixture qu'après la fin effective du moteur de copie.
+        while TransferQueue.shared.current != nil || !TransferQueue.shared.waiting.isEmpty {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    @MainActor
+    func testNavigationAndSortPreferencesAreStoredSeparately() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        try XCTUnwrap(fixture.coordinators.first).onOpen(fixture.sourceChild)
+        await fixture.waitUntil {
+            fixture.defaults.stringArray(forKey: "browserPane.left.browserState.columns") == [fixture.source.path, fixture.sourceChild.path]
+        }
+        XCTAssertEqual(fixture.defaults.stringArray(forKey: "browserPane.left.browserState.columns"), [fixture.source.path, fixture.sourceChild.path])
+        XCTAssertEqual(fixture.defaults.stringArray(forKey: "browserPane.right.browserState.columns"), [fixture.destination.path])
+        XCTAssertNil(fixture.defaults.object(forKey: "browserState.columns"))
+        fixture.left.sort.setField(.size)
+        fixture.right.sort.setField(.kind)
+        XCTAssertEqual(fixture.defaults.string(forKey: "browserPane.left.sort.field"), "Taille")
+        XCTAssertEqual(fixture.defaults.string(forKey: "browserPane.right.sort.field"), "Extension")
+        XCTAssertEqual(fixture.left.sort.field, .size)
+        XCTAssertEqual(fixture.right.sort.field, .kind)
+    }
+
+    @MainActor
+    func testLegacyNavigationMigratesToLeftOnlyAndKeepsExistingPanePreferences() throws {
+        let suite = "MiniFinderDualMigration-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["/ancienne", "/ancienne/enfant"], forKey: "browserState.columns")
+        defaults.set(["0": "/ancienne/enfant"], forKey: "browserState.selections")
+        defaults.set(["/ancienne": 410.0], forKey: "manualColumnWidths")
+        defaults.set("Taille", forKey: "sort.field")
+        let left = BrowserPaneState(namespace: "left", defaults: defaults)
+        let right = BrowserPaneState(namespace: "right", defaults: defaults)
+        XCTAssertEqual(defaults.stringArray(forKey: "browserPane.left.browserState.columns"), ["/ancienne", "/ancienne/enfant"])
+        XCTAssertEqual(defaults.dictionary(forKey: "browserPane.left.browserState.selections") as? [String: String], ["0": "/ancienne/enfant"])
+        XCTAssertEqual(defaults.dictionary(forKey: "browserPane.left.manualColumnWidths") as? [String: Double], ["/ancienne": 410.0])
+        XCTAssertNil(defaults.object(forKey: "browserPane.right.browserState.columns"))
+        XCTAssertEqual(left.sort.field, .size)
+        XCTAssertEqual(right.sort.field, .name)
+        defaults.set(["/nouvelle"], forKey: "browserPane.left.browserState.columns")
+        _ = BrowserPaneState(namespace: "left", defaults: defaults)
+        XCTAssertEqual(defaults.stringArray(forKey: "browserPane.left.browserState.columns"), ["/nouvelle"])
+    }
+    func testSnapshotCleanupRechecksReservationsBeforeDeferredUnmount() {
+        let queue = DispatchQueue(label: "MiniFinderTests.TimeMachine.lifecycle")
+        let lifecycle = SnapshotMountLifecycle(queue: queue)
+        let cleanup = SimulatedSnapshotCleanup()
+        let left = UUID()
+        let right = UUID()
+        queue.suspend()
+        lifecycle.setUsage(owner: left, usesSnapshots: true, cleanup: cleanup.run)
+        lifecycle.setUsage(owner: left, usesSnapshots: false, cleanup: cleanup.run)
+        // Le voisin réserve avant l'exécution du démontage différé.
+        lifecycle.setUsage(owner: right, usesSnapshots: true, cleanup: cleanup.run)
+        queue.resume()
+        queue.sync {}
+        queue.sync {}
+        XCTAssertEqual(cleanup.count, 0)
+        XCTAssertTrue(lifecycle.whileReserved(owner: right) { true })
+        lifecycle.setUsage(owner: right, usesSnapshots: false, cleanup: cleanup.run)
+        queue.sync {}
+        queue.sync {}
+        XCTAssertEqual(cleanup.count, 1)
+        var staleProbeRan = false
+        XCTAssertFalse(lifecycle.whileReserved(owner: right) { staleProbeRan = true; return true })
+        XCTAssertFalse(staleProbeRan)
+    }
+
+    @MainActor
+    func testSnapshotReservationDoesNotBlockTheUIWhileDiskCleanupIsRunning() {
+        let queue = DispatchQueue(label: "MiniFinderTests.TimeMachine.blockedCleanup")
+        let lifecycle = SnapshotMountLifecycle(queue: queue)
+        let cleanupStarted = DispatchSemaphore(value: 0)
+        let finishCleanup = DispatchSemaphore(value: 0)
+        let left = UUID()
+        let right = UUID()
+        let cleanup: @Sendable () -> Void = {
+            cleanupStarted.signal()
+            _ = finishCleanup.wait(timeout: .now() + 0.4)
+        }
+        lifecycle.setUsage(owner: left, usesSnapshots: true, cleanup: cleanup)
+        lifecycle.setUsage(owner: left, usesSnapshots: false, cleanup: cleanup)
+        XCTAssertEqual(cleanupStarted.wait(timeout: .now() + 1), .success)
+        let start = Date.timeIntervalSinceReferenceDate
+        lifecycle.setUsage(owner: right, usesSnapshots: true, cleanup: cleanup)
+        let elapsed = Date.timeIntervalSinceReferenceDate - start
+        finishCleanup.signal()
+        XCTAssertLessThan(elapsed, 0.1, "La réservation UI attend une opération disque")
+        XCTAssertTrue(lifecycle.whileReserved(owner: right) { true })
+    }
+
+    @MainActor
+    func testNASPaneKeepsAUsableFileColumnAtEitherSplitterLimit() {
+        let nas = BrowserMode.nasShares(hostDisplayName: "Serveur de test", host: "test.invalid")
+        let combinations: [(BrowserMode, BrowserMode)] = [(nas, .filesystem), (.filesystem, nas), (nas, nas)]
+        for iconSize in [16.0, 22.0, 46.0] {
+            for (leftMode, rightMode) in combinations {
+                let layout = BrowserPaneLayout(sidebarIconSize: iconSize, leftMode: leftMode, rightMode: rightMode)
+                for fraction in [-1.0, 0.0, 0.5, 1.0, 2.0] {
+                    let widths = layout.widths(in: layout.minimumWindowWidth, fraction: fraction)
+                    for (width, mode) in [(widths.left, leftMode), (widths.right, rightMode)] {
+                        // Dimensions des vues effectivement affichées autour des fichiers.
+                        var occupied = BrowserPaneLayout.sidebarWidth(iconSize: iconSize) + BrowserPaneLayout.spacing
+                        if case .nasShares = mode { occupied += BrowserPaneLayout.shareListWidth + BrowserPaneLayout.spacing }
+                        let files = width - occupied - 2 * BrowserPaneLayout.spacing
+                        XCTAssertGreaterThanOrEqual(files, 230, "Colonne NAS masquée à une butée du séparateur")
+                    }
+                    XCTAssertEqual(widths.left + widths.right + BrowserPaneLayout.separatorWidth,
+                                   layout.minimumWindowWidth, accuracy: 0.01)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testContainerExpandsItsOwnWindowWhenSidebarSizingRaisesTheMinimum() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let other = try DualPaneFixture()
+        defer { other.close() }
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        fixture.window.setContentSize(NSSize(width: 1280, height: 850))
+        let otherWidth = other.window.frame.width
+        fixture.defaults.set(46.0, forKey: "sidebar.iconSize")
+        let required = BrowserPaneLayout(sidebarIconSize: 46, leftMode: .filesystem, rightMode: .filesystem).minimumWindowWidth
+        await fixture.waitUntil { fixture.window.contentView?.bounds.width ?? 0 >= required }
+        XCTAssertGreaterThanOrEqual(fixture.window.contentView?.bounds.width ?? 0, required)
+        XCTAssertEqual(other.window.frame.width, otherWidth)
+    }
+
+}
