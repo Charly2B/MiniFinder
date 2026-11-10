@@ -4,6 +4,12 @@ Explorateur de fichiers pour macOS, écrit en SwiftUI : navigation en colonnes, 
 
 Projet perso : je crée mes propres applications pour me simplifier la vie.
 
+## Vidéo de présentation
+
+https://github.com/user-attachments/assets/4829a6d3-d25b-4812-a4af-3e9d62515fda
+
+Aussi sur YouTube : https://youtu.be/oE87mwVZvPg
+
 ## Ce que fait l'app
 
 - **Deux panneaux côte à côte**, chacun avec sa barre latérale, ses colonnes et sa barre d'état ; une poignée règle leur largeur.
