@@ -3,6 +3,191 @@ import Combine
 @testable import MiniFinder
 
 final class NASConnectionTests: XCTestCase {
+    func testSMBUtilDistinguishesAuthenticationFromNetworkAndSystemErrors() {
+        XCTAssertEqual(NASSession.smbutilFailure(status: 77, message: "server rejected the authentication: Authentication error"), .authentication)
+        XCTAssertEqual(NASSession.smbutilFailure(status: 67, message: "no such network user"), .authentication)
+        XCTAssertEqual(NASSession.smbutilFailure(status: 68, message: "server connection failed: Connection refused"), .unavailable)
+        XCTAssertEqual(NASSession.smbutilFailure(status: 71, message: "Operation not permitted"), .unavailable)
+        XCTAssertEqual(NASSession.smbutilFailure(status: 15, message: ""), .unavailable)
+    }
+
+    @MainActor
+    func testEmptyShareListShowsNetworkErrorAndRetryKeepsRememberedAccount() async throws {
+        let stub = NASOperationsStub()
+        stub.listHandler = { _ in stub.listedCredentials.count == 1 ? [] : ["Films en cours"] }
+        var operations = stub.operations
+        operations.alreadyMountedShares = { _ in [] }
+        let session = NASSession(nasName: "NAS", host: "192.0.2.37", operations: operations)
+        session.load()
+        for _ in 0..<100 {
+            if case .loading = session.state { try await Task.sleep(for: .milliseconds(10)) }
+            else { break }
+        }
+        if case .error(let message) = session.state { XCTAssertFalse(message.isEmpty) }
+        else { XCTFail("Une liste vide doit proposer Réessayer, sans demander de mot de passe") }
+        session.retry()
+        let shares = try await readyShares(session)
+        XCTAssertEqual(shares.map(\.name), ["Films en cours"])
+        XCTAssertEqual(stub.listedCredentials.map(\.user), ["mémorisé", "mémorisé"])
+        XCTAssertTrue(stub.deletedNames.isEmpty)
+        session.invalidate()
+    }
+
+    @MainActor
+    func testEmptyShareListAfterLoginDoesNotBlameCredentials() async throws {
+        let stub = NASOperationsStub()
+        stub.listHandler = { _ in [] }
+        let session = NASSession(nasName: "NAS", host: "192.0.2.37", operations: stub.operations)
+        session.loginAndLoad(user: "courant", password: "fixture", save: true)
+        for _ in 0..<100 {
+            if case .loading = session.state { try await Task.sleep(for: .milliseconds(10)) }
+            else { break }
+        }
+        if case .error = session.state {} else { XCTFail("Une réponse vide ne prouve pas un refus d’authentification") }
+        XCTAssertTrue(stub.savedCredentials.isEmpty)
+        session.invalidate()
+    }
+
+    @MainActor
+    func testNetworkFailureAfterLoginRetriesWithSameAccount() async throws {
+        let stub = NASOperationsStub()
+        stub.listHandler = { _ in throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENETUNREACH)) }
+        let session = NASSession(nasName: "NAS", host: "192.0.2.37", operations: stub.operations)
+        session.loginAndLoad(user: "courant", password: "fixture", save: true)
+        for _ in 0..<100 {
+            if case .loading = session.state { try await Task.sleep(for: .milliseconds(10)) }
+            else { break }
+        }
+        if case .error = session.state {} else { XCTFail("Le NAS injoignable doit proposer Réessayer") }
+        stub.listHandler = { _ in ["Films en cours"] }
+        session.retry()
+        let shares = try await readyShares(session)
+        XCTAssertEqual(shares.map(\.name), ["Films en cours"])
+        XCTAssertEqual(stub.listedCredentials.map(\.user), ["courant", "courant"])
+        XCTAssertTrue(stub.savedCredentials.isEmpty)
+        XCTAssertTrue(stub.deletedNames.isEmpty)
+        session.invalidate()
+    }
+
+    func testIPv4MountMatchingDoesNotWaitForIPv6Resolution() {
+        let result = NASHostIdentity.resolvedAddresses(for: "nas.local", matching: "192.0.2.28") { host, family in
+            XCTAssertEqual(host, "nas.local")
+            XCTAssertEqual(family, AF_INET, "Aucune recherche IPv6 nécessaire pour comparer une IP v4")
+            return family == AF_INET ? ["192.0.2.28"] : []
+        }
+        XCTAssertEqual(result, ["192.0.2.28"])
+    }
+
+    func testIPv6MountMatchingAndHostnameConnectionsKeepTheirAddressFamilies() {
+        for target in ["[2001:db8::28]", "fe80::28%en0"] {
+            let addresses = NASHostIdentity.resolvedAddresses(for: "nas.local", matching: target) { _, family in
+                XCTAssertEqual(family, AF_INET6)
+                return family == AF_INET6 ? ["2001:db8::28"] : []
+            }
+            XCTAssertEqual(addresses, ["2001:db8::28"])
+        }
+        let addresses = NASHostIdentity.resolvedAddresses(for: "nas.local", matching: "autre.local") { _, family in
+            XCTAssertEqual(family, AF_UNSPEC)
+            return ["192.0.2.28", "2001:db8::28"]
+        }
+        XCTAssertEqual(addresses, ["192.0.2.28", "2001:db8::28"])
+    }
+
+    @MainActor
+    func testLoadingMountedSharesKeepsMainActorResponsive() async throws {
+        let lookupStarted = expectation(description: "Recherche des montages en fond")
+        let releaseLookup = DispatchSemaphore(value: 0)
+        defer { releaseLookup.signal() }
+        let stub = NASOperationsStub()
+        stub.listHandler = { _ in [] }
+        var operations = stub.operations
+        operations.alreadyMountedShares = { _ in
+            guard !Thread.isMainThread else {
+                XCTFail("La résolution réseau ne doit pas bloquer l’interface")
+                return []
+            }
+            lookupStarted.fulfill()
+            _ = releaseLookup.wait(timeout: .now() + 3)
+            return [.init(name: "Films", mountURL: URL(fileURLWithPath: "/Volumes/Films"))]
+        }
+        operations.listSharesFromMountedSession = { _ in [] }
+        let session = NASSession(nasName: "NAS", host: "nas.local", operations: operations)
+        session.load()
+        await fulfillment(of: [lookupStarted], timeout: 1)
+        let responsive = expectation(description: "L’interface répond pendant la résolution")
+        DispatchQueue.main.async { responsive.fulfill() }
+        await fulfillment(of: [responsive], timeout: 1)
+        if case .loading = session.state {} else { XCTFail("La résolution est encore en cours") }
+        releaseLookup.signal()
+        let shares = try await readyShares(session)
+        XCTAssertEqual(shares.map(\.name), ["Films"])
+        session.invalidate()
+    }
+
+    @MainActor
+    func testInvalidatingViewRejectsDelayedMountedShareLookup() async {
+        let started = expectation(description: "Résolution en cours")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        var operations = NASOperationsStub().operations
+        operations.alreadyMountedShares = { _ in
+            started.fulfill()
+            _ = release.wait(timeout: .now() + 3)
+            return [.init(name: "Ancien partage", mountURL: URL(fileURLWithPath: "/Volumes/Ancien"))]
+        }
+        let session = NASSession(nasName: "NAS", host: "nas.local", operations: operations)
+        session.load()
+        await fulfillment(of: [started], timeout: 1)
+        session.invalidate()
+        let staleResponse = expectation(description: "La vue fermée ne doit pas être réactivée")
+        staleResponse.isInverted = true
+        let subscription = session.$state.sink { state in
+            if case .idle = state {} else { staleResponse.fulfill() }
+        }
+        release.signal()
+        await fulfillment(of: [staleResponse], timeout: 0.2)
+        subscription.cancel()
+        if case .idle = session.state {} else { XCTFail("La résolution terminée doit être ignorée") }
+    }
+
+    @MainActor
+    func testUnmountedShareUsesAuthenticatedSystemSessionWithoutAskingForPassword() async throws {
+        var operations = NASSession.Operations(
+            loadCredentials: { _, _ in nil },
+            saveCredentials: { _, _, _ in XCTFail("Aucun mot de passe à mémoriser"); return false },
+            deleteCredentials: { _ in },
+            listShares: { _, _ in XCTFail("Aucune nouvelle authentification"); return [] },
+            mountedURL: { _, share, _ in share == "Films" ? URL(fileURLWithPath: "/Volumes/Films") : nil },
+            mount: { _, _, _ in XCTFail("Aucun identifiant disponible"); return nil }
+        )
+        operations.alreadyMountedShares = { _ in [.init(name: "Films", mountURL: URL(fileURLWithPath: "/Volumes/Films"))] }
+        operations.listSharesFromMountedSession = { _ in ["Films", "Musique"] }
+        operations.mountUsingExistingSession = { host, share, user in
+            XCTAssertEqual(host, "nas.local")
+            XCTAssertEqual(share, "Musique")
+            XCTAssertNil(user)
+            return URL(fileURLWithPath: "/Volumes/Musique")
+        }
+        let session = NASSession(nasName: "NAS", host: "nas.local", operations: operations)
+        let listed = expectation(description: "Liste complète de la session SMB")
+        let subscription = session.$state.sink { state in
+            if case .ready(let shares) = state, shares.contains(where: { $0.name == "Musique" }) { listed.fulfill() }
+        }
+        session.load()
+        await fulfillment(of: [listed], timeout: 2)
+        subscription.cancel()
+        guard case .ready(let shares) = session.state else { return XCTFail("La session doit être prête") }
+        let share = try XCTUnwrap(shares.first(where: { $0.name == "Musique" }))
+        let mounted = expectation(description: "Partage ouvert sans nouvelle connexion")
+        session.mountShare(share) { url in
+            XCTAssertEqual(url?.path, "/Volumes/Musique")
+            mounted.fulfill()
+        }
+        await fulfillment(of: [mounted], timeout: 2)
+        if case .ready = session.state {} else { XCTFail("Le mot de passe ne doit pas être redemandé") }
+        session.invalidate()
+    }
+
     func testMountLookupRequiresServerShareAndAccountAndFindsSuffixedMount() throws {
         let mounts = try [
             ("//alice@192.0.2.28/Films%20en%20cours", "/Volumes/Films en cours"),
@@ -13,6 +198,39 @@ final class NASConnectionTests: XCTestCase {
         XCTAssertEqual(found?.path, "/Volumes/Films en cours-2")
         XCTAssertNil(SMBMountInventory.volumeURL(host: "192.0.2.48", share: "Films en cours", user: "alice", entries: mounts, resolve: { _ in [] }))
         XCTAssertNil(SMBMountInventory.volumeURL(host: "192.0.2.37", share: "Films", user: "alice", entries: mounts, resolve: { _ in [] }))
+    }
+
+    func testSystemSessionUsesSameServerAndAccountAcrossBonjourAliases() throws {
+        let otherNAS = try XCTUnwrap(SMBMountInventory.Entry(source: "//alice@192.0.2.28/Films", mountPath: "/Volumes/Films", fileSystem: "smbfs"))
+        let session = try XCTUnwrap(SMBMountInventory.Entry(source: "//alice@nas.local/Films", mountPath: "/Volumes/Films-1", fileSystem: "smbfs"))
+        let found = SMBMountInventory.existingSession(host: "192.0.2.37", user: nil, entries: [otherNAS, session]) { host in
+            host == "nas.local" ? ["192.0.2.37"] : [host]
+        }
+        XCTAssertEqual(found, session)
+        XCTAssertNil(SMBMountInventory.existingSession(host: "nas.local", user: "bob", entries: [session], resolve: { _ in [] }))
+    }
+
+    func testSystemSessionRejectsAmbiguousAccountsAndAnonymousMounts() throws {
+        let alice = try XCTUnwrap(SMBMountInventory.Entry(source: "//alice@nas.local/Films", mountPath: "/Volumes/Films", fileSystem: "smbfs"))
+        let bob = try XCTUnwrap(SMBMountInventory.Entry(source: "//bob@nas.local/Musique", mountPath: "/Volumes/Musique", fileSystem: "smbfs"))
+        let anonymous = try XCTUnwrap(SMBMountInventory.Entry(source: "//nas.local/Public", mountPath: "/Volumes/Public", fileSystem: "smbfs"))
+        XCTAssertNil(SMBMountInventory.existingSession(host: "nas.local", user: nil, entries: [alice, bob], resolve: { _ in [] }))
+        XCTAssertNil(SMBMountInventory.existingSession(host: "nas.local", user: nil, entries: [anonymous], resolve: { _ in [] }))
+        XCTAssertEqual(SMBMountInventory.existingSession(host: "nas.local", user: "ALICE", entries: [alice, bob], resolve: { _ in [] }), alice)
+    }
+
+    func testDroppedShareMountsWithExistingSystemSessionWithoutCredentials() {
+        let stub = NASOperationsStub()
+        var operations = stub.operations
+        operations.mountUsingExistingSession = { host, share, user in
+            XCTAssertEqual(host, "nas.local")
+            XCTAssertEqual(share, "Musique")
+            XCTAssertEqual(user, "alice")
+            return URL(fileURLWithPath: "/Volumes/Musique")
+        }
+        let url = NASSession.droppedShareURL(host: "nas.local", share: "Musique", requestedUser: "alice", credentials: nil, operations: operations)
+        XCTAssertEqual(url?.path, "/Volumes/Musique")
+        XCTAssertTrue(stub.mountedCredentials.isEmpty)
     }
 
     func testMountLookupMatchesBonjourAliasesByAddressIntersection() throws {
@@ -185,7 +403,12 @@ final class NASConnectionTests: XCTestCase {
     func testMountFailureIsReportedInsteadOfSilentSuccess() async throws {
         let stub = NASOperationsStub()
         stub.mountHandler = { _ in nil }
-        let session = NASSession(nasName: "NAS", host: "nas.local", operations: stub.operations)
+        var operations = stub.operations
+        operations.mountUsingExistingSession = { _, _, _ in
+            XCTFail("Un compte saisi ne doit pas être remplacé par une autre session macOS")
+            return URL(fileURLWithPath: "/Volumes/AutreCompte")
+        }
+        let session = NASSession(nasName: "NAS", host: "nas.local", operations: operations)
         session.loginAndLoad(user: "courant", password: "test", save: false)
         let share = try await readyShares(session).first.unwrap()
         let completed = expectation(description: "Échec du montage signalé")
@@ -230,7 +453,7 @@ private final class NASOperationsStub {
     private var mounted: [NASSession.Credentials] = []
     private var saved: [NASSession.Credentials] = []
     private var deleted: [String] = []
-    var listHandler: (NASSession.Credentials) -> [String] = { _ in ["Films en cours"] }
+    var listHandler: (NASSession.Credentials) throws -> [String] = { _ in ["Films en cours"] }
     var mountHandler: (NASSession.Credentials) -> URL? = { _ in URL(fileURLWithPath: "/Volumes/Films en cours-1") }
     var lookupHandler: (String, String, String?) -> URL? = { _, _, _ in nil }
 
@@ -249,7 +472,7 @@ private final class NASOperationsStub {
             deleteCredentials: { name in self.lock.withLock { self.deleted.append(name) } },
             listShares: { _, credentials in
                 self.lock.withLock { self.listed.append(credentials) }
-                return self.listHandler(credentials)
+                return try self.listHandler(credentials)
             },
             mountedURL: { self.lookupHandler($0, $1, $2) },
             mount: { _, _, credentials in

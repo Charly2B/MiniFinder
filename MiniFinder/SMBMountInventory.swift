@@ -40,12 +40,35 @@ enum SMBMountInventory {
 
     /// Les résolutions éventuelles sont réservées aux opérations de fond.
     nonisolated static func volumeURL(host: String, share: String, user: String?, entries: [Entry],
-                          resolve: (String) -> Set<String> = NASHostIdentity.resolvedAddresses) -> URL? {
+                          resolve: ((String) -> Set<String>)? = nil) -> URL? {
         let host = NASHostIdentity.normalizedHost(host)
         let candidates = entries.filter {
             canonical($0.share) == canonical(share)
                 && (user == nil || $0.user.map(canonical) == user.map(canonical))
         }
+        let matching = matchingEntries(host: host, entries: candidates, resolve: resolve)
+        // Sans compte explicite, plusieurs sessions différentes sont ambiguës.
+        if user == nil, Set(matching.map { $0.user.map(canonical) }).count > 1 { return nil }
+        return matching.first?.mountURL
+    }
+
+    /// Identifie une session du même NAS ; ne choisit pas arbitrairement entre deux comptes.
+    nonisolated static func existingSession(host: String, user: String?, entries: [Entry],
+                                            resolve: ((String) -> Set<String>)? = nil) -> Entry? {
+        let candidates = entries.filter {
+            guard let account = $0.user, !account.isEmpty else { return false }
+            return user == nil || canonical(account) == user.map(canonical)
+        }
+        let matching = matchingEntries(host: host, entries: candidates, resolve: resolve)
+        if user == nil, Set(matching.compactMap { $0.user.map(canonical) }).count > 1 { return nil }
+        return matching.first { $0.host == NASHostIdentity.normalizedHost(host) } ?? matching.first
+    }
+
+    /// Une seule résolution par alias et uniquement dans la famille de l’IP cible.
+    nonisolated static func matchingEntries(host: String, entries: [Entry],
+                                             resolve: ((String) -> Set<String>)? = nil) -> [Entry] {
+        let host = NASHostIdentity.normalizedHost(host)
+        let resolve = resolve ?? { NASHostIdentity.resolvedAddresses(for: $0, matching: host) }
         var addressesByHost: [String: Set<String>] = [:]
         func addresses(_ value: String) -> Set<String> {
             if let cached = addressesByHost[value] { return cached }
@@ -53,12 +76,9 @@ enum SMBMountInventory {
             addressesByHost[value] = resolved
             return resolved
         }
-        let matching = candidates.filter {
+        return entries.filter {
             $0.host == host || !addresses(host).isDisjoint(with: addresses($0.host))
         }
-        // Sans compte explicite, plusieurs sessions différentes sont ambiguës.
-        if user == nil, Set(matching.map { $0.user.map(canonical) }).count > 1 { return nil }
-        return matching.first?.mountURL
     }
 
     nonisolated static func isMounted(at url: URL, share: String) -> Bool {

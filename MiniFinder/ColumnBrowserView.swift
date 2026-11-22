@@ -80,6 +80,10 @@ struct ColumnBrowserView: View {
     @State private var forwardStack: [BrowserColumn] = []
     @State private var selectedByColumn: [Int: URL] = [:]
     @State private var columnWidths: [Int: CGFloat] = [:]
+    /// Largeur automatique mesurée de chaque dossier (par chemin). Tant qu'elle
+    /// manque, la colonne reste invisible : elle apparaît d'un coup à sa largeur
+    /// finale au lieu de s'afficher à 260 px puis de sauter.
+    @State private var measuredWidths: [String: CGFloat] = [:]
     @State private var focusedColumnIndex: Int? = nil
     @State private var focusNonce: UUID = UUID()
     @State private var statusItemCountValue: Int? = nil
@@ -133,7 +137,9 @@ struct ColumnBrowserView: View {
             recomputeSelectionSize()
             saveNavigationState()          // persistance de la chaîne pour la relance
             updateTimeMachineUsage()
-            reportContentWidth()
+            // Colonne pas encore mesurée : la largeur sera annoncée une seule fois,
+            // à sa mesure, sinon la fenêtre se redimensionne deux fois de suite.
+            if !hasUnmeasuredColumn { reportContentWidth() }
         }
         .onDisappear {
             isBrowserVisible = false
@@ -255,8 +261,13 @@ struct ColumnBrowserView: View {
             .padding(.vertical, Self.columnSpacing)
             .padding(.trailing, Self.columnSpacing + plan.trailingPadding)
         }
-        .onChange(of: columns) { _, _ in fitWindowAndReveal(scroller, available: available) }
-        .onChange(of: columnWidths) { _, _ in
+        .onChange(of: columns) { _, _ in
+            // Une colonne pas encore mesurée se cale à l'arrivée de sa largeur :
+            // un seul défilement et un seul élargissement de fenêtre.
+            guard !hasUnmeasuredColumn else { return }
+            fitWindowAndReveal(scroller, available: available)
+        }
+        .onChange(of: measuredWidths) { _, _ in
             fitWindowAndReveal(scroller, available: available)
             reportContentWidth()
         }
@@ -334,11 +345,26 @@ struct ColumnBrowserView: View {
     private func idealWidth(of column: BrowserColumn, at index: Int) -> CGFloat {
         switch column {
         case .directory(let dir):
-            let manual = manualWidths[dir.normalized.path].map { CGFloat($0) }
-            return manual ?? columnWidths[index] ?? 260
+            return directoryWidth(of: dir, at: index)
         case .preview(let file):
             return file.isApplication ? 340 : 520
         }
+    }
+
+    /// Manuelle, sinon mesurée. En attendant la mesure, la largeur de la colonne
+    /// précédente à cet index sert de réserve : le défilement ne bouge pas.
+    private func directoryWidth(of dir: URL, at index: Int) -> CGFloat {
+        let path = dir.normalized.path
+        return manualWidths[path].map { CGFloat($0) } ?? measuredWidths[path] ?? columnWidths[index] ?? 260
+    }
+
+    private func isMeasured(_ dir: URL) -> Bool {
+        let path = dir.normalized.path
+        return manualWidths[path] != nil || measuredWidths[path] != nil
+    }
+
+    private var hasUnmeasuredColumn: Bool {
+        columns.contains { if case .directory(let dir) = $0 { return !isMeasured(dir) } else { return false } }
     }
 
     /// Largeur de l'aperçu entre son minimum lisible et sa largeur idéale.
@@ -546,7 +572,7 @@ struct ColumnBrowserView: View {
         let pathKey = dir.normalized.path
         // Largeur : manuelle (poignée, persistée) si fixée, sinon auto (contenu).
         let manualWidth = manualWidths[pathKey].map { CGFloat($0) }
-        let width = manualWidth ?? (columnWidths[index] ?? 260)
+        let width = directoryWidth(of: dir, at: index)
         let themeKey = ThemeKey.column(index)
         let filterBinding = Binding(
             get: { filterByPath[pathKey] ?? "" },
@@ -644,6 +670,7 @@ struct ColumnBrowserView: View {
                 // l'utilisateur a fixé cette colonne à la main.
                 if isSourceColumn(dir, at: index), manualWidths[pathKey] == nil {
                     columnWidths[index] = max(w, 160)
+                    measuredWidths[pathKey] = max(w, 160)
                 }
             },
             colorThemeKey: themeKey,
@@ -672,6 +699,7 @@ struct ColumnBrowserView: View {
                 })
                 .offset(x: 7)
         }
+        .opacity(isMeasured(dir) ? 1 : 0)
     }
 
     // ── Barre du bas : fil d'Ariane cliquable + statut ─────────────────────────
@@ -1077,7 +1105,8 @@ struct ColumnBrowserView: View {
         func truncateAfter() {
             if columns.count > columnIndex + 1 {
                 columns.removeSubrange((columnIndex + 1)...)
-                columnWidths.keys.filter { $0 > columnIndex }.forEach { columnWidths.removeValue(forKey: $0) }
+                // La largeur de la colonne remplacée reste en réserve pour la suivante.
+                columnWidths.keys.filter { $0 > columnIndex + 1 }.forEach { columnWidths.removeValue(forKey: $0) }
                 if let focusedColumnIndex, focusedColumnIndex > columnIndex { self.focusedColumnIndex = nil }
             }
             selectedByColumn.keys.filter { $0 > columnIndex }.forEach { selectedByColumn.removeValue(forKey: $0) }

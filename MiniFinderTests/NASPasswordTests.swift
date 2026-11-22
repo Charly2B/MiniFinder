@@ -169,7 +169,10 @@ final class NASPasswordTests: XCTestCase {
         var operations = NASSession.Operations(
             loadCredentials: { _, _ in .init(user: "ancien", password: "fixture-ancien") },
             saveCredentials: { _, _, _ in true }, deleteCredentials: { _ in },
-            listShares: { _, credentials in credentials.user == "ancien" ? ["Films ancien compte"] : [] },
+            listShares: { _, credentials in
+                guard credentials.user == "ancien" else { throw NASSession.ShareListError.authentication }
+                return ["Films ancien compte"]
+            },
             mountedURL: { _, _, _ in nil }, mount: { _, _, _ in nil }
         )
         operations.alreadyMountedShares = { _ in
@@ -250,7 +253,7 @@ final class NASPasswordTests: XCTestCase {
         operations.alreadyMountedShares = { _ in [NASSession.MountedShare(name: "Films", mountURL: URL(fileURLWithPath: "/Volumes/Films-37"))] }
         let session = NASSession(nasName: "Syno-Bureau-37", host: "192.0.2.37", operations: operations)
         session.load()
-        guard case .ready(let shares) = session.state else { return XCTFail("Le partage doit être disponible") }
+        let shares = try await readyShares(session)
         let completed = expectation(description: "Ouverture sans reconnexion")
         session.mountShare(try XCTUnwrap(shares.first)) { url in
             XCTAssertEqual(url?.path, "/Volumes/Films-37")

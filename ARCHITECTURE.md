@@ -26,6 +26,8 @@ MiniFinder est un gestionnaire de fichiers macOS SwiftUI avec navigation en colo
 | `AllAppsView.swift` | Vue | Affichage de toutes les applications installées (grille). |
 | `ShortcutBar.swift` | Vue | Barre supérieure : navigation avant/arrière, **champ de recherche globale Spotlight** (`SpotlightSearchField`), raccourcis d'apps, tri. |
 | `NASSession.swift` | Service | Gestion de la connexion SMB : états (idle/loading/needsLogin/ready/error), liste des partages via `smbutil`, montage via `NetFSMountURLSync` sans dialogue (credentials passés en paramètres séparés). |
+| `NASHostIdentity.swift` | Utilitaire | Normalisation des noms et alias Bonjour ; résolution DNS en arrière-plan, dans la famille IPv4/IPv6 de l’adresse cible. |
+| `SMBMountInventory.swift` | Utilitaire | Lecture de la table des montages SMB (`getmntinfo_r_np`) ; identification par serveur, partage et compte, y compris les points de montage suffixés. |
 | `NASCredentialStore.swift` | Service | Stockage des credentials NAS chiffrés (AES-256-GCM) via `EncryptedCredentialStore`, dans `~/Library/Application Support/MiniFinder/credentials.dat` — plus le Keychain, qui provoquait des prompts ACL à chaque rebuild (voir décision 4). Mapping host→nasName en UserDefaults (non sensible). Migration auto des anciennes entrées UserDefaults au premier `load`. |
 | `NetworkDiscovery.swift` | Service | Découverte des NAS sur le réseau local via `NetServiceBrowser` (Bonjour `_smb._tcp.`). Résolution DNS/IP via `getaddrinfo`. |
 | `FileTransferEngine.swift` | Service | Transfert de fichiers (copie/déplacement) avec progression et **annulation** (`TransferToken`). Calcul de la taille totale, copie par buffer, vitesse en B/s. Thread background. |
@@ -74,8 +76,8 @@ SidebarView
 ContentView (mode: .nasShares(host:))
   └─ NASBrowserView(host:)
         └─ NASSession.load()
-              ├─ NASCredentialStore.load(nasName:)  ← Keychain
-              │     ├─ credentials trouvés → smbutil view -a
+              ├─ NASCredentialStore.load(nasName:)  ← fichier chiffré
+              │     ├─ credentials trouvés → smbutil view -f -N
               │     │     → [MountedShare]: nom + monté?
               │     └─ credentials absents → needsLogin
               │
@@ -130,7 +132,7 @@ Idem pour `TMDBSettings` dans `PosterService.swift` : clé/token TMDB stocké vi
 Les raccourcis personnalisés, l'ordre des éléments, les éléments masqués et les icônes personnalisées sont tous persistés dans `@AppStorage` (JSON strings dans UserDefaults).
 
 **9. Liste des partages via `smbutil`**
-`NASSession` exécute `smbutil view -a //user:pass@host` pour lister tous les partages SMB disponibles, puis vérifie lesquels sont déjà montés via `stat()` sur `/Volumes/share`.
+`NASSession` exécute `smbutil view -f -N //user:pass@host` pour valider le compte et lister les partages SMB disponibles. Une session macOS déjà ouverte peut être réutilisée sans secret avec `smbutil view -N //user@host`. Les montages existants sont identifiés via `SMBMountInventory`, par serveur, partage et compte. Un refus d’authentification ouvre le login ; une erreur réseau ou une liste vide affiche une erreur avec « Réessayer », sans effacer les identifiants.
 
 **10. Sauvegardes Time Machine (`TimeMachineBackups`, dans `URLExtensions.swift`)**
 Sur un disque Time Machine APFS, les sauvegardes sont des instantanés, pas des dossiers de la racine (`.previous` y porte le drapeau `hidden`, `backup_manifest.plist` reste seul visible). À la racine d'un tel disque (`/Volumes/X` avec manifeste), `ColumnTableView` affiche la liste de `tmutil listbackups -d`. macOS ne monte qu'une partie des instantanés sous `/Volumes/.timemachine` (racine, non inscriptible, avec des dossiers vides d'anciens instantanés) : les autres sont montés par `mount_apfs -o ro,nobrowse -s com.apple.TimeMachine.<nom> <device>` dans `~/Library/Caches/MiniFinder/TimeMachine/<nom>`, sans droits admin. Toujours en lecture seule. Le montage reste actif jusqu'au redémarrage ou à l'éjection, et les dossiers `.backup` n'ouvrent jamais de fiche média.
@@ -139,7 +141,10 @@ Sur un disque Time Machine APFS, les sauvegardes sont des instantanés, pas des 
 `floatingCard` (`Theme.swift`) détache du fond la barre du haut, la barre du bas, la sidebar et son pied (« Taille des icônes », 26 pt comme la barre du bas), la liste des partages NAS et chaque colonne : rayon 10, reflet haut, liseré, ombre, 14 pt d'écart. Chaque colonne porte un titre (`displayName`) au-dessus du filtre.
 
 **12. Dernière colonne toujours visible**
-À chaque changement de colonnes ou de largeur automatique, `fitWindow` élargit la fenêtre jusqu'à la largeur de l'écran, en la décalant vers la gauche si besoin. Elle ne rétrécit jamais seule et ne bouge pas en plein écran. Une fois l'écran rempli, l'aperçu prend la place restante (`previewWidth` : 340 pt minimum, 520 pt maximum, 340 pt pour une app) et `revealLastColumn` défile jusqu'au bout des colonnes, marge droite comprise. Piège : la largeur hors navigateur (`windowChromeWidth`) n'est mesurée que quand la mise en page est stable, sinon plusieurs changements rapprochés élargiraient la fenêtre plusieurs fois.
+La largeur de la fenêtre à deux panneaux est pilotée par `BrowserWindowSizingView` (`ContentView`) : elle suit la somme des largeurs de contenu annoncées par chaque panneau (`reportContentWidth`), plancher 1280 pt, plafond l'écran. Elle s'élargit **et rétrécit** donc avec le contenu. `fitWindow` (élargissement seul) n'agit que hors panneaux (`allowsWindowResize`). Rien ne bouge en plein écran. Une fois l'écran rempli, l'aperçu prend la place restante (`previewWidth` : 340 pt minimum, 520 pt maximum, 340 pt pour une app) et `revealLastColumn` défile jusqu'au bout des colonnes, marge droite comprise. Piège : la largeur hors navigateur (`windowChromeWidth`) n'est mesurée que quand la mise en page est stable, sinon plusieurs changements rapprochés élargiraient la fenêtre plusieurs fois.
+
+**13. Pas de tressautement au changement de dossier**
+La largeur automatique d'une colonne n'est connue qu'après le listing (`onPreferredWidth`). Avant, la colonne s'affichait vide à 260 pt puis sautait à sa largeur, et la fenêtre se redimensionnait deux fois (réserve, puis largeur finale). Règle : `measuredWidths` (par chemin, en mémoire) garde la largeur mesurée de chaque dossier. Tant qu'un dossier n'est ni mesuré ni réglé à la main, sa colonne est invisible (`opacity 0`) et occupe la largeur de la colonne qu'elle remplace (`columnWidths[index]` conservé pour l'index suivant dans `truncateAfter`), et ni `reportContentWidth` ni `fitWindowAndReveal` ne partent sur le changement de colonnes : ils partent une seule fois, à l'arrivée de la mesure (`onChange(of: measuredWidths)`). Un dossier déjà visité s'affiche directement à sa largeur. À ne pas défaire : ne pas remettre `reportContentWidth()` sans condition dans `onChange(of: columns)`, ni rebrancher le calage sur `columnWidths`.
 
 ---
 
@@ -150,10 +155,10 @@ Le clic sur un dossier ajoute `.directory(url)` à la pile et vide `forwardStack
 
 **Montage SMB**
 1. `NASCredentialStore.load(nasName:)` → credentials du fichier chiffré
-2. `smbutil view -a //user:pass@host` → liste des partages
+2. `smbutil view -f -N //user:pass@host` → validation du compte et liste des partages (ou réutilisation d’une session macOS existante avec `view -N`)
 3. `NetFSMountURLSync` → montage sous `/Volumes/share`
 4. `MountedShare.mountURL` pointe vers le point de montage
-5. Vérification via `lstat()` que le point de montage est un répertoire valide
+5. Vérification du montage SMB réel via `SMBMountInventory`, y compris si macOS a suffixé son chemin sous `/Volumes`
 
 **Transfert avec unicité**
 `uniqueDestination(url:)` ajoute un suffixe numéroté si le fichier de destination existe déjà (ex: `fichier (2).txt`).

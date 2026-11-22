@@ -25,10 +25,31 @@ enum NASHostIdentity {
 
     /// Résolution bloquante, réservée aux opérations exécutées en arrière-plan.
     nonisolated static func resolvedAddresses(for host: String) -> Set<String> {
+        lookupAddresses(for: host, family: AF_UNSPEC)
+    }
+
+    /// Résout les alias dans la famille d’adresse utilisée pour joindre le NAS.
+    nonisolated static func resolvedAddresses(for host: String, matching target: String,
+                                              lookup: (String, Int32) -> Set<String> = lookupAddresses) -> Set<String> {
+        let target = normalizedHost(target).split(separator: "%", maxSplits: 1).first.map(String.init) ?? ""
+        var ipv4 = in_addr()
+        var ipv6 = in6_addr()
+        let family: Int32
+        if inet_pton(AF_INET, target, &ipv4) == 1 {
+            family = AF_INET
+        } else if inet_pton(AF_INET6, target, &ipv6) == 1 {
+            family = AF_INET6
+        } else {
+            family = AF_UNSPEC
+        }
+        return lookup(host, family)
+    }
+
+    nonisolated private static func lookupAddresses(for host: String, family: Int32) -> Set<String> {
         let host = normalizedHost(host)
         guard !host.isEmpty else { return [] }
         var hints = addrinfo()
-        hints.ai_family = AF_UNSPEC
+        hints.ai_family = family
         hints.ai_socktype = SOCK_STREAM
         var result: UnsafeMutablePointer<addrinfo>?
         guard getaddrinfo(host, nil, &hints, &result) == 0, let first = result else { return [] }
