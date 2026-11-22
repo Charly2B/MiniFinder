@@ -63,6 +63,10 @@ struct ColumnTableView: NSViewRepresentable {
     let focusNonce: UUID
     let onMoveFocusLeft: () -> Void
     let onMoveFocusRight: () -> Void
+    /// Hauteur de toutes les lignes affichées (dossier média : fiche placée dessous).
+    var onContentHeight: ((CGFloat) -> Void)? = nil
+    /// Dossier de série : un clic sur un sous-dossier (saison) le déplie dans la colonne.
+    var expandsSubfolders: Bool = false
 
     func makeCoordinator() -> Coordinator {
         let coordinator = Coordinator(
@@ -98,6 +102,8 @@ struct ColumnTableView: NSViewRepresentable {
         )
         coordinator.pane = pane
         coordinator.filter = filter
+        coordinator.onContentHeight = onContentHeight
+        coordinator.expandsSubfolders = expandsSubfolders
         return coordinator
     }
 
@@ -123,6 +129,7 @@ struct ColumnTableView: NSViewRepresentable {
 
         table.target       = context.coordinator
         table.doubleAction = #selector(Coordinator.doubleClick(_:))
+        table.action       = #selector(Coordinator.singleClick(_:))
 
         // Drag source + destination
         table.registerForDraggedTypes([.fileURL])
@@ -180,6 +187,7 @@ struct ColumnTableView: NSViewRepresentable {
 
         context.coordinator.tableView  = table
         context.coordinator.scrollView = scroll
+        context.coordinator.applyColumnSizing()
         table.coordinator = context.coordinator   // pour keyDown
         context.coordinator.reload(directory: directory)
         return scroll
@@ -189,6 +197,8 @@ struct ColumnTableView: NSViewRepresentable {
         context.coordinator.pane = pane
         context.coordinator.theme = theme
         context.coordinator.colorThemeKey = colorThemeKey
+        context.coordinator.onContentHeight = onContentHeight
+        context.coordinator.setExpandsSubfolders(expandsSubfolders)
 
         // Largeur manuelle (poignée) : appliquée immédiatement à la colonne.
         if context.coordinator.customColumnWidth != customColumnWidth {
@@ -227,6 +237,10 @@ struct ColumnTableView: NSViewRepresentable {
             context.coordinator.applyFilter()
         }
 
+        // Un Binding SwiftUI fige sa valeur à la mise à jour de la vue qui le reçoit :
+        // celui gardé depuis makeCoordinator rendrait toujours la sélection d'origine
+        // (restaurée au lancement) et la ligne surlignée y reviendrait à chaque mise à jour.
+        context.coordinator.refreshSelectionBinding($selection)
         context.coordinator.synchronizeSelectionFromBinding()
 
         // Focus clavier (← / →) : si cette colonne est la cible demandée, on en fait
@@ -447,6 +461,11 @@ struct ColumnTableView: NSViewRepresentable {
         var pane = BrowserPaneContext.legacy
         var customColumnWidth: CGFloat?
         let onPreferredWidth: (CGFloat) -> Void
+        var onContentHeight: ((CGFloat) -> Void)?
+        var expandsSubfolders = false
+        /// Sous-dossiers dépliés dans la colonne (chemins) et leur contenu trié.
+        private var expandedFolders: Set<String> = []
+        private var childrenByFolder: [String: [URL]] = [:]
         let onMoveFocusLeft: () -> Void
         let onMoveFocusRight: () -> Void
         var lastFocusNonce: UUID? = nil
@@ -616,6 +635,12 @@ struct ColumnTableView: NSViewRepresentable {
             reloadGeneration = generation
             cancelSpringOpen()
             if changedDirectory {
+                expandedFolders = []
+                childrenByFolder = [:]
+            } else {
+                expandedFolders.forEach { loadChildren(ofPath: $0) }
+            }
+            if changedDirectory {
                 reloadCompletions.removeAll()
                 removeRenameEditor()
                 deferredRowsUpdate = false
@@ -669,17 +694,35 @@ struct ColumnTableView: NSViewRepresentable {
             // Recharger une cellule éditée retire son champ de renommage.
             guard renameURL == nil else { deferredRowsUpdate = true; return }
             deferredRowsUpdate = false
-            let visible: [URL]
-            if let criteria = filterCriteria {
-                visible = allItems.filter { criteria.matches($0) }
-            } else {
-                let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
-                visible = query.isEmpty
-                    ? allItems
-                    : allItems.filter { $0.lastPathComponent.lowercased().contains(query) }
+            let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
+            let criteria = filterCriteria
+            func matches(_ url: URL) -> Bool {
+                if let criteria { return criteria.matches(url) }
+                return query.isEmpty || url.lastPathComponent.lowercased().contains(query)
+            }
+            // Une saison dépliée reste visible si l'un de ses épisodes correspond au filtre.
+            var visible: [URL] = []
+            for item in allItems {
+                let children = expandedFolders.contains(item.path)
+                    ? (childrenByFolder[item.path] ?? []).filter(matches) : []
+                guard matches(item) || !children.isEmpty else { continue }
+                visible.append(item)
+                visible += children
             }
             replaceRows(with: visible)
             reportPreferredWidth()
+            reportContentHeight()
+        }
+
+        /// Hauteur réelle des lignes (espacement et marges du défilement compris).
+        private func reportContentHeight() {
+            guard let report = onContentHeight else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let tableView = self.tableView else { return }
+                let rows = tableView.numberOfRows > 0 ? tableView.rect(ofRow: tableView.numberOfRows - 1).maxY : 0
+                let insets = self.scrollView.map { $0.contentInsets.top + $0.contentInsets.bottom } ?? 0
+                report(ceil(rows + insets))
+            }
         }
 
         func reloadAppearance() {
@@ -732,6 +775,94 @@ struct ColumnTableView: NSViewRepresentable {
             update()
         }
 
+        func refreshSelectionBinding(_ binding: Binding<URL?>) {
+            _selection = binding
+        }
+
+        // MARK: Sous-dossiers dépliés (saisons d'une série)
+
+        func setExpandsSubfolders(_ value: Bool) {
+            guard value != expandsSubfolders else { return }
+            expandsSubfolders = value
+            if !value {
+                expandedFolders = []
+                childrenByFolder = [:]
+            }
+            applyColumnSizing()
+            applyFilter()
+        }
+
+        /// Dossier de série : la liste occupe toute la largeur de la colonne, pour que les
+        /// noms d'épisodes (non comptés dans la largeur auto) se tronquent le moins possible.
+        /// Ailleurs, largeur fixe (sinon la date à droite passe sous l'ascenseur).
+        func applyColumnSizing() {
+            guard let tv = tableView, let col = tv.tableColumns.first else { return }
+            if expandsSubfolders {
+                tv.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+                col.resizingMask = .autoresizingMask
+                tv.sizeLastColumnToFit()
+            } else {
+                tv.columnAutoresizingStyle = .noColumnAutoresizing
+                col.resizingMask = []
+            }
+        }
+
+        /// Ligne d'un sous-dossier déplié (et non du dossier de la colonne).
+        func isNested(_ url: URL) -> Bool {
+            url.deletingLastPathComponent().standardizedFileURL.path != directory.standardizedFileURL.path
+        }
+
+        func isExpandable(_ url: URL) -> Bool {
+            guard expandsSubfolders, !isNested(url), !url.isApplication else { return false }
+            return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }
+
+        func toggleExpansion(of url: URL) {
+            let key = url.path
+            if expandedFolders.remove(key) != nil {
+                applyFilter()
+                return
+            }
+            expandedFolders.insert(key)
+            loadChildren(ofPath: key)
+        }
+
+        /// Même listing que `reload` (tri du panneau, fichiers cachés selon le réglage).
+        private func loadChildren(ofPath path: String) {
+            let folder = URL(fileURLWithPath: path, isDirectory: true)
+            let showHidden = UserDefaults.standard.bool(forKey: Self.showHiddenKey)
+            let sort = pane.sortStore
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
+                let urls = (try? FileManager.default.contentsOfDirectory(
+                    at: folder, includingPropertiesForKeys: keys,
+                    options: showHidden ? [] : [.skipsHiddenFiles])) ?? []
+                let sorted = sort.sort(urls)
+                DispatchQueue.main.async {
+                    guard let self, self.expandedFolders.contains(path) else { return }
+                    self.childrenByFolder[path] = sorted
+                    self.applyFilter()
+                }
+            }
+        }
+
+        /// Retrait de l'icône : place pour la flèche des saisons, épisodes décalés dessous.
+        func rowLeading(nested: Bool) -> CGFloat {
+            guard expandsSubfolders else { return 6 }
+            return nested ? 40 : 22
+        }
+
+        /// Clic simple sur une saison : déplie / replie (sans ouvrir de colonne).
+        @objc func singleClick(_ sender: Any?) {
+            guard expandsSubfolders, let tv = tableView else { return }
+            let row = tv.clickedRow
+            guard row >= 0, row < items.count else { return }
+            let flags = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
+            guard flags.isDisjoint(with: [.command, .shift]) else { return }
+            let url = items[row]
+            if isExpandable(url) { toggleExpansion(of: url) }
+        }
+
         private func reportPreferredWidth() {
             // Largeur fixée manuellement (poignée définie) : prime sur le
             // calcul auto, on la rejoue telle quelle.
@@ -741,20 +872,24 @@ struct ColumnTableView: NSViewRepresentable {
                     if let col = self.tableView?.tableColumns.first {
                         col.width = custom
                     }
+                    if self.expandsSubfolders { self.tableView?.sizeLastColumnToFit() }
                 }
                 return
             }
             let font  = NSFont.systemFont(ofSize: 13)
             let attrs: [NSAttributedString.Key: Any] = [.font: font]
+            // Les épisodes d'une saison dépliée ne comptent pas : déplier ne doit pas
+            // élargir la colonne (ni la fenêtre). Leurs noms se tronquent au milieu.
+            let measured = items.filter { !isNested($0) }
             var maxText: CGFloat = 0
-            for u in items {
+            for u in measured {
                 let w = (u.lastPathComponent as NSString).size(withAttributes: attrs).width
                 if w > maxText { maxText = w }
             }
             // Largeur de la valeur de tri affichée à droite (date/taille)
             let detailFont: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10)]
             var maxDetail: CGFloat = 0
-            for u in items {
+            for u in measured {
                 let s = detailString(for: u)
                 guard !s.isEmpty else { continue }
                 let w = (s as NSString).size(withAttributes: detailFont).width
@@ -767,7 +902,7 @@ struct ColumnTableView: NSViewRepresentable {
             // Largeur du contenu (colonne) : leading(6)+icon(16)+gap(6)+text+detail+trailing.
             // La marge finale couvre l'offset réel du détail (-20) + le gap (-6) + un petit
             // tampon, sinon le nom le plus long se fait tronquer de quelques pixels.
-            let content = ceil(6 + 16 + 6 + maxText + detailSpace + 12) + 22
+            let content = ceil(rowLeading(nested: false) + 16 + 6 + maxText + detailSpace + 12) + 22
             let columnWidth = max(content, 160)
             // Largeur totale du cadre = colonne + scroller (le scroller ne recouvre pas la colonne)
             let frameWidth  = columnWidth + scroller
@@ -777,6 +912,7 @@ struct ColumnTableView: NSViewRepresentable {
                 if let col = self.tableView?.tableColumns.first {
                     col.width = columnWidth
                 }
+                if self.expandsSubfolders { self.tableView?.sizeLastColumnToFit() }
             }
         }
 
@@ -814,6 +950,37 @@ struct ColumnTableView: NSViewRepresentable {
                     iv.heightAnchor.constraint(equalToConstant: 16)
                 ])
             }
+            // Retrait (épisodes d'une saison dépliée) et flèche de dépliage.
+            let iconLeading = cell.constraints.first {
+                ($0.firstItem as? NSImageView) === iv && $0.firstAttribute == .leading
+            }
+            iconLeading?.constant = rowLeading(nested: isNested(url))
+            let chevron: NSImageView
+            if let existing = cell.viewWithTag(98) as? NSImageView {
+                chevron = existing
+            } else {
+                chevron = NSImageView()
+                chevron.tag = 98
+                chevron.translatesAutoresizingMaskIntoConstraints = false
+                chevron.imageScaling = .scaleProportionallyDown
+                cell.addSubview(chevron)
+                NSLayoutConstraint.activate([
+                    chevron.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+                    chevron.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    chevron.widthAnchor.constraint(equalToConstant: 11),
+                    chevron.heightAnchor.constraint(equalToConstant: 11)
+                ])
+            }
+            let expandable = isExpandable(url)
+            chevron.isHidden = !expandable
+            if expandable {
+                let open = expandedFolders.contains(url.path)
+                chevron.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right",
+                                        accessibilityDescription: open ? "Replier" : "Déplier")
+                chevron.contentTintColor = readableTextNSColor(forBgHex: theme.hexValue(for: colorThemeKey))
+                    .withAlphaComponent(0.6)
+            }
+
             if TimeMachineBackups.isSnapshotURL(url) {
                 // Instantané non monté : aucune icône de fichier disponible,
                 // on garde l'apparence d'un dossier.
@@ -996,6 +1163,8 @@ struct ColumnTableView: NSViewRepresentable {
             // l'ajout d'un item à la sélection ouvre le 1er fichier en preview
             // ou pousse une nouvelle colonne, ce qui casse le geste utilisateur.
             guard urls.count == 1, let first = urls.first else { return }
+            // Une saison se déplie au clic (singleClick) : pas de colonne de plus.
+            guard !isExpandable(first) else { return }
             onOpen(first)
         }
 
@@ -1006,6 +1175,7 @@ struct ColumnTableView: NSViewRepresentable {
             let row = tv.clickedRow
             guard row >= 0, row < items.count else { return }
             let url = items[row]
+            guard !isExpandable(url) else { return }
             var d: ObjCBool = false
             FileManager.default.fileExists(atPath: url.path, isDirectory: &d)
             // Une app est un bundle (donc « directory ») : un double-clic doit la LANCER,

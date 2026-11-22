@@ -358,7 +358,7 @@ enum FileNaming {
 
 extension URL {
     /// `true` si l'extension correspond à un format vidéo courant.
-    var isVideoFile: Bool {
+    nonisolated var isVideoFile: Bool {
         ["mkv","avi","mp4","m4v","mov","wmv","flv","ts","m2ts","mpg","mpeg","webm","rmvb","divx","xvid"]
             .contains(pathExtension.lowercased())
     }
@@ -376,7 +376,7 @@ enum MediaRenamer {
     }
 
     /// Extrait « S01E01 » du nom de fichier (formats SxxExx, S1E9, 1x05…), normalisé en S%02dE%02d.
-    static func episodeTag(fromFileName name: String) -> String? {
+    nonisolated static func episodeTag(fromFileName name: String) -> String? {
         let patterns = [#"[Ss](\d{1,2})[ ._-]?[Ee](\d{1,2})"#, #"\b(\d{1,2})[xX](\d{1,2})\b"#]
         for pattern in patterns {
             guard let re = try? NSRegularExpression(pattern: pattern) else { continue }
@@ -450,5 +450,74 @@ enum FolderComparator {
             map[rel] = Int64(v.fileSize ?? 0)
         }
         return map
+    }
+}
+
+// MARK: - Saisons d'une série
+
+/// Repérage des saisons (dossiers « Saison 01 », fichiers « S01E02 » / « 1x02 »)
+/// et plan de rangement d'un dossier de série. Lecture disque : hors fil principal.
+nonisolated enum SeasonFolders {
+    struct Plan {
+        /// Fichier en vrac → destination dans son dossier de saison.
+        let moves: [(source: URL, destination: URL)]
+        /// Dossiers de saison à créer (absents du dossier).
+        let newFolders: [URL]
+        let seasons: [Int]
+    }
+
+    /// « Saison 01 », « Season 2 », « S03 » → numéro de saison.
+    static func seasonNumber(folderName name: String) -> Int? {
+        let pattern = #"^(?:saison|season|s)[ ._-]*0*(\d{1,3})$"#
+        guard let re = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let m = re.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+              let r = Range(m.range(at: 1), in: name) else { return nil }
+        return Int(name[r])
+    }
+
+    static func isSeasonFolder(_ url: URL) -> Bool {
+        seasonNumber(folderName: url.lastPathComponent) != nil
+    }
+
+    static func seasonNumber(fileName: String) -> Int? {
+        MediaRenamer.episodeTag(fromFileName: fileName).flatMap { Int($0.dropFirst().prefix(2)) }
+    }
+
+    static func folderName(season: Int) -> String {
+        String(format: "Saison %02d", season)
+    }
+
+    /// Plan de rangement, seulement si la série compte au moins 2 saisons
+    /// (vidéos en vrac + dossiers de saison existants) et qu'une vidéo est en vrac.
+    /// Les sous-titres et autres fichiers portant un numéro d'épisode suivent leur saison.
+    static func plan(for folder: URL) -> Plan? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return nil }
+        var existing: [Int: URL] = [:]
+        var loose: [(URL, Int)] = []
+        for entry in entries {
+            let isDirectory = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            if isDirectory {
+                if let season = seasonNumber(folderName: entry.lastPathComponent), existing[season] == nil {
+                    existing[season] = entry
+                }
+            } else if let season = seasonNumber(fileName: entry.lastPathComponent) {
+                loose.append((entry, season))
+            }
+        }
+        let looseVideoSeasons = Set(loose.filter { $0.0.isVideoFile }.map(\.1))
+        let seasons = looseVideoSeasons.union(existing.keys)
+        guard !looseVideoSeasons.isEmpty, seasons.count >= 2 else { return nil }
+        var targets = existing
+        var newFolders: [URL] = []
+        for season in Set(loose.map(\.1)).sorted() where targets[season] == nil {
+            let url = folder.appendingPathComponent(folderName(season: season), isDirectory: true)
+            targets[season] = url
+            newFolders.append(url)
+        }
+        let moves = loose.compactMap { file, season in
+            targets[season].map { (source: file, destination: $0.appendingPathComponent(file.lastPathComponent)) }
+        }
+        return Plan(moves: moves, newFolders: newFolders, seasons: seasons.sorted())
     }
 }

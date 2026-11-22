@@ -82,6 +82,8 @@ struct BrowserPaneContext {
     var activate: () -> Void = {}
     var widthGeneration = UUID()
     var reportContentWidth: (CGFloat?, UUID) -> Void = { _, _ in }
+    /// La fenêtre à deux panneaux s'agrandit vers la droite quand ce panneau manque de place.
+    var growsWindow = false
 
     var allowsWindowResize: Bool { namespace == nil }
 
@@ -252,12 +254,16 @@ struct BrowserWindowSizingView: NSViewRepresentable {
     let minimumWidth: CGFloat
     var desiredWidth: CGFloat? = nil
     var suspendsSizing = false
+    /// Navigation : la fenêtre ne fait que s'agrandir vers la droite (bord gauche fixe,
+    /// jamais de rétrécissement), pour que rien de déjà ouvert ne bouge à l'écran.
+    var growsRightOnly = false
 
     func makeNSView(context: Context) -> SizingView {
         let view = SizingView()
         view.minimumWidth = minimumWidth
         view.desiredWidth = desiredWidth
         view.suspendsSizing = suspendsSizing
+        view.growsRightOnly = growsRightOnly
         return view
     }
 
@@ -266,6 +272,7 @@ struct BrowserWindowSizingView: NSViewRepresentable {
         nsView.minimumWidth = minimumWidth
         nsView.desiredWidth = desiredWidth
         nsView.suspendsSizing = suspendsSizing
+        nsView.growsRightOnly = growsRightOnly
         nsView.applyMinimumWidth()
         if changed || (!suspendsSizing && nsView.needsFit) { nsView.requestFit() }
     }
@@ -274,6 +281,7 @@ struct BrowserWindowSizingView: NSViewRepresentable {
         var minimumWidth: CGFloat = 0
         var desiredWidth: CGFloat?
         var suspendsSizing = false
+        var growsRightOnly = false
         private(set) var needsFit = false
         private var updateScheduled = false
         private var observers: [NSObjectProtocol] = []
@@ -323,12 +331,27 @@ struct BrowserWindowSizingView: NSViewRepresentable {
                 self.applyMinimumWidth()
                 let chrome = window.frame.width - window.contentRect(forFrameRect: window.frame).width
                 let visible = (window.screen ?? NSScreen.main)?.visibleFrame
-                let frame = Self.targetFrame(current: window.frame, chromeWidth: chrome,
-                    minimumContentWidth: self.minimumWidth, desiredContentWidth: self.desiredWidth,
-                    visibleFrame: visible, adjustsOrigin: window.screen?.visibleFrame.intersects(window.frame) == true)
+                let frame = self.growsRightOnly
+                    ? Self.rightwardFrame(current: window.frame, chromeWidth: chrome,
+                        desiredContentWidth: self.desiredWidth, visibleFrame: visible)
+                    : Self.targetFrame(current: window.frame, chromeWidth: chrome,
+                        minimumContentWidth: self.minimumWidth, desiredContentWidth: self.desiredWidth,
+                        visibleFrame: visible, adjustsOrigin: window.screen?.visibleFrame.intersects(window.frame) == true)
                 guard abs(frame.width - window.frame.width) >= 1 || abs(frame.minX - window.frame.minX) >= 1 else { return }
                 window.setFrame(frame, display: true)
             }
+        }
+
+        /// Agrandit vers la droite jusqu'au bord de l'écran ; ne rétrécit pas, ne décale pas.
+        static func rightwardFrame(current: NSRect, chromeWidth: CGFloat, desiredContentWidth: CGFloat?,
+                                   visibleFrame: NSRect?) -> NSRect {
+            guard let desired = desiredContentWidth.map({ ceil($0 + chromeWidth) }), desired > current.width else {
+                return current
+            }
+            let room = visibleFrame.map { max(current.width, $0.maxX - current.minX) } ?? desired
+            var result = current
+            result.size.width = min(desired, room)
+            return result
         }
 
         static func targetFrame(current: NSRect, chromeWidth: CGFloat, minimumContentWidth: CGFloat,

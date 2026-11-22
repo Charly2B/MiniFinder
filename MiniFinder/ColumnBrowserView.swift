@@ -84,6 +84,13 @@ struct ColumnBrowserView: View {
     /// manque, la colonne reste invisible : elle apparaît d'un coup à sa largeur
     /// finale au lieu de s'afficher à 260 px puis de sauter.
     @State private var measuredWidths: [String: CGFloat] = [:]
+    /// Dossiers de série / film : leur fiche s'affiche sous la liste (par chemin).
+    @State private var mediaFolders: Set<String> = []
+    /// Colonne où l'utilisateur vient de cliquer : tant qu'elle est définie, aucun
+    /// défilement automatique (la colonne cliquée ne bouge pas, seules les suivantes changent).
+    @State private var revealAnchorIndex: Int?
+    /// Hauteur totale des lignes de chaque dossier média (par chemin).
+    @State private var rowsHeights: [String: CGFloat] = [:]
     @State private var focusedColumnIndex: Int? = nil
     @State private var focusNonce: UUID = UUID()
     @State private var statusItemCountValue: Int? = nil
@@ -261,6 +268,8 @@ struct ColumnBrowserView: View {
             .padding(.vertical, Self.columnSpacing)
             .padding(.trailing, Self.columnSpacing + plan.trailingPadding)
         }
+        // Pas d'ascenseur horizontal : la fenêtre s'agrandit pour montrer toutes les colonnes.
+        .scrollIndicators(.hidden)
         .onChange(of: columns) { _, _ in
             // Une colonne pas encore mesurée se cale à l'arrivée de sa largeur :
             // un seul défilement et un seul élargissement de fenêtre.
@@ -355,7 +364,24 @@ struct ColumnBrowserView: View {
     /// précédente à cet index sert de réserve : le défilement ne bouge pas.
     private func directoryWidth(of dir: URL, at index: Int) -> CGFloat {
         let path = dir.normalized.path
-        return manualWidths[path].map { CGFloat($0) } ?? measuredWidths[path] ?? columnWidths[index] ?? 260
+        if let manual = manualWidths[path] { return CGFloat(manual) }
+        let auto = measuredWidths[path] ?? columnWidths[index] ?? 260
+        // Place minimale pour l'affiche et le résumé de la fiche.
+        return mediaFolders.contains(path) ? max(auto, MediaFolderLayout.minimumWidth) : auto
+    }
+
+    /// Chaîne restaurée ou avance : la sonde d'ouverture n'est pas passée par ce dossier.
+    private func detectMediaFolder(_ dir: URL) async {
+        let path = dir.normalized.path
+        guard !mediaFolders.contains(path), dir.pathExtension != "backup",
+              !SeasonFolders.isSeasonFolder(dir), !TimeMachineBackups.isSnapshotURL(dir) else { return }
+        // Lecture disque (SMB possible) hors du fil principal, comme la sonde d'ouverture.
+        let isMedia = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: MediaPosterFinder.isMediaDirectory(in: dir))
+            }
+        }
+        if isMedia { mediaFolders.insert(path) }
     }
 
     private func isMeasured(_ dir: URL) -> Bool {
@@ -387,6 +413,13 @@ struct ColumnBrowserView: View {
             }
         }
         return ColumnViewportPlan(widths: widths, viewportWidth: available, spacing: Self.columnSpacing)
+    }
+
+    private var windowCanGrowRight: Bool {
+        guard pane.growsWindow || pane.allowsWindowResize,
+              let window = browserWindow, !window.styleMask.contains(.fullScreen),
+              let screen = window.screen else { return false }
+        return window.frame.maxX < screen.visibleFrame.maxX - 1
     }
 
     private var browserWindow: NSWindow? {
@@ -428,6 +461,13 @@ struct ColumnBrowserView: View {
         DispatchQueue.main.async {
             let preferredID = preferredIndex.flatMap { columns.indices.contains($0) ? columns[$0].stableID : nil }
                 ?? resizedColumnID
+            // Après un clic dans une colonne, la bande ne défile pas tant que tout tient ou que
+            // la fenêtre peut encore s'agrandir vers la droite (elle le fera, puis ce calage est
+            // relancé) : la colonne cliquée ne bouge pas. Défilement seulement au bord de l'écran.
+            if preferredID == nil, revealAnchorIndex != nil,
+               (viewportPlan(available: available).firstVisibleIndex ?? 0) == 0 || windowCanGrowRight {
+                return
+            }
             guard let first = viewportPlan(available: available).revealIndex(
                 columnIDs: columns.map(\.stableID), preferredID: preferredID),
                   columns.indices.contains(first) else { return }
@@ -678,9 +718,18 @@ struct ColumnBrowserView: View {
             focusedIndex: focusedColumnIndex,
             focusNonce: focusNonce,
             onMoveFocusLeft:  { focusColumn(index - 1) },
-            onMoveFocusRight: { moveFocusRight(from: index) }
+            onMoveFocusRight: { moveFocusRight(from: index) },
+            onContentHeight: { h in
+                if isSourceColumn(dir, at: index) { rowsHeights[pathKey] = h }
+            },
+            expandsSubfolders: mediaFolders.contains(pathKey)
             )
+            .modifier(MediaFolderLayout(folder: dir, enabled: mediaFolders.contains(pathKey),
+                                        rowsHeight: rowsHeights[pathKey], refreshToken: refreshToken,
+                                        onSortBySeason: { sortBySeason($0) }))
         }
+        // La racine du panneau n'a jamais de fiche (« Films-4K » a un nom « média »).
+        .task(id: pathKey) { if index > 0 { await detectMediaFolder(dir) } }
         .frame(width: width)
         .background {
             ThemeSurfaceBackground(theme: theme, key: themeKey)
@@ -884,6 +933,7 @@ struct ColumnBrowserView: View {
 
     private func resetColumns() {
         pendingOpen      = nil
+        revealAnchorIndex = nil
         focusedColumnIndex = nil
         columns          = [.directory(rootURL)]
         forwardStack     = []
@@ -965,6 +1015,7 @@ struct ColumnBrowserView: View {
     /// Retourne au dossier précédent (retire la dernière colonne)
     func goBack() {
         pendingOpen = nil
+        revealAnchorIndex = nil
         guard columns.count > 1 else { return }
         let last = columns.removeLast()
         forwardStack.append(last)
@@ -977,6 +1028,7 @@ struct ColumnBrowserView: View {
     /// Avance vers le dossier suivant (remet la dernière colonne retirée)
     func goForward() {
         pendingOpen = nil
+        revealAnchorIndex = nil
         guard !forwardStack.isEmpty else { return }
         columns.append(forwardStack.removeLast())
         postNavigateState()
@@ -1064,7 +1116,9 @@ struct ColumnBrowserView: View {
                 probe = .missing
             case (true, true):
                 // Une sauvegarde Time Machine a une année dans son nom : pas une fiche média.
+                // Un dossier « Saison 01 » se déplie dans la colonne de sa série : pas de fiche à lui.
                 let mediaDirectory = url.pathExtension != "backup"
+                    && !SeasonFolders.isSeasonFolder(url)
                     && MediaPosterFinder.isMediaDirectory(in: url)
                 probe = mediaDirectory ? .directoryWithPreview : .directory
             case (true, false):
@@ -1101,6 +1155,7 @@ struct ColumnBrowserView: View {
         guard isCurrentOpen(intent) else { return }
         if probe != .archive { pendingOpen = nil }
         let columnIndex = intent.columnIndex
+        revealAnchorIndex = columnIndex
         let url = intent.target
         func truncateAfter() {
             if columns.count > columnIndex + 1 {
@@ -1139,9 +1194,10 @@ struct ColumnBrowserView: View {
             postNavigateState()
 
         case .directoryWithPreview:
+            // La fiche est affichée sous les fichiers du dossier, pas dans une colonne de plus.
             truncateAfter()
+            mediaFolders.insert(url.normalized.path)
             columns.append(.directory(url))
-            columns.append(.preview(url))
             postNavigateState()
 
         case .archive:
@@ -2047,6 +2103,71 @@ struct ColumnBrowserView: View {
     /// ⌃⌘N : crée un dossier « Nouveau dossier » (uniquifié) dans le dossier
     /// courant et y déPLACE la sélection, à la façon du Finder. Annulable avec
     /// ⌘Z (les items remontent à leur emplacement d'origine).
+    /// Range les épisodes en vrac d'une série dans des dossiers « Saison XX »,
+    /// après confirmation. Déplacements seulement (rien n'est effacé), annulables par ⌘Z.
+    private func sortBySeason(_ folder: URL) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let plan = SeasonFolders.plan(for: folder)
+            DispatchQueue.main.async {
+                guard let plan, !plan.moves.isEmpty else { NSSound.beep(); return }
+                let names = plan.seasons.map(SeasonFolders.folderName(season:))
+                let alert = NSAlert()
+                alert.messageText = "Ranger \(plan.moves.count) fichiers par saison ?"
+                alert.informativeText = "Range les épisodes et leurs sous-titres dans « "
+                    + names.joined(separator: " », « ")
+                    + " » (les dossiers manquants sont créés dans « \(folder.lastPathComponent) »). ⌘Z annule."
+                alert.addButton(withTitle: "Ranger")
+                alert.addButton(withTitle: "Annuler")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                performSeasonSort(plan)
+            }
+        }
+    }
+
+    private func performSeasonSort(_ plan: SeasonFolders.Plan) {
+        SleepBlocker.shared.begin("Rangement par saison")
+        DispatchQueue.global(qos: .userInitiated).async {
+            var pairs: [PathPair] = []
+            var errors: [String] = []
+            for folder in plan.newFolders where !FileManager.default.fileExists(atPath: folder.path) {
+                do {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                } catch {
+                    errors.append("\(folder.lastPathComponent) : \(error.localizedDescription)")
+                }
+            }
+            for move in plan.moves {
+                // Jamais d'écrasement : un fichier déjà présent dans la saison reste en vrac.
+                guard !FileManager.default.fileExists(atPath: move.destination.path) else {
+                    errors.append("\(move.source.lastPathComponent) : déjà présent dans \(move.destination.deletingLastPathComponent().lastPathComponent)")
+                    continue
+                }
+                do {
+                    try FileManager.default.moveItem(at: move.source, to: move.destination)
+                    pairs.append(PathPair(source: move.source, destination: move.destination))
+                } catch {
+                    errors.append("\(move.source.lastPathComponent) : \(error.localizedDescription)")
+                }
+            }
+            DispatchQueue.main.async {
+                SleepBlocker.shared.end()
+                if !pairs.isEmpty {
+                    self.undoStack.record(label: "Rangement par saison",
+                                          operation: UndoOperation(kind: .move, items: pairs))
+                }
+                if !errors.isEmpty {
+                    let alert = NSAlert()
+                    alert.messageText = "Certains fichiers n'ont pas été rangés"
+                    alert.informativeText = errors.joined(separator: "\n")
+                    alert.alertStyle = .warning
+                    alert.runModal()
+                }
+                self.removeDeletedPreviews(deletedURLs: pairs.map(\.source))
+                self.refreshToken = UUID()
+            }
+        }
+    }
+
     private func newFolderWithSelection(_ urls: [URL]) {
         let sources = urls.map(\.normalized)
         guard let first = sources.first else { return }
@@ -2776,6 +2897,208 @@ private struct FilePreviewColumnView: View {
         }
     }
 
+}
+
+// MARK: - Fiche sous les fichiers d'un dossier média
+
+/// Dossier de série ou de film : fichiers en haut, fiche dessous, dans la même colonne.
+/// La liste prend la hauteur de ses lignes et la fiche se réduit (affiche, résumé,
+/// distribution, dates) pour tenir dans le reste. La liste ne défile qu'en dernier
+/// recours, quand même la fiche minimale ne laisse pas la place à toutes les lignes.
+/// Structure identique avec ou sans fiche : la table AppKit n'est jamais recréée.
+private struct MediaFolderLayout: ViewModifier {
+    static let minimumWidth: CGFloat = 400
+    let folder: URL
+    let enabled: Bool
+    let rowsHeight: CGFloat?
+    let refreshToken: UUID
+    let onSortBySeason: (URL) -> Void
+
+    func body(content: Content) -> some View {
+        GeometryReader { geometry in
+            let total = geometry.size.height
+            let showsCard = enabled && rowsHeight != nil
+            let cardSpace = max(total - (rowsHeight ?? 0) - 1, MediaFolderCard.minimalHeight)
+            VStack(spacing: 0) {
+                content.frame(height: showsCard ? max(0, total - 1 - cardSpace) : nil)
+                if showsCard {
+                    Divider()
+                    MediaFolderCard(folder: folder, refreshToken: refreshToken, onSortBySeason: onSortBySeason)
+                        .frame(height: cardSpace, alignment: .top)
+                        .clipped()
+                }
+            }
+        }
+    }
+}
+
+private struct MediaFolderCard: View {
+    /// Hauteur de la variante la plus réduite (petite affiche + titre).
+    static let minimalHeight: CGFloat = 112
+    @EnvironmentObject var theme: ThemeStore
+    let folder: URL
+    let refreshToken: UUID
+    let onSortBySeason: (URL) -> Void
+
+    @State private var poster: NSImage?
+    @State private var info: TMDBMediaInfo?
+    @State private var dates: [(String, String)] = []
+    /// Nombre de saisons quand des épisodes de plusieurs saisons sont en vrac.
+    @State private var looseSeasons: Int?
+
+    var body: some View {
+        // Du plus complet au plus réduit : la première variante qui tient est affichée.
+        ViewThatFits(in: .vertical) {
+            card(posterHeight: 210, overviewLines: 10, showsCast: true, showsDates: true)
+            card(posterHeight: 165, overviewLines: 6, showsCast: true, showsDates: false)
+            card(posterHeight: 120, overviewLines: 3, showsCast: false, showsDates: false)
+            card(posterHeight: 84, overviewLines: 0, showsCast: false, showsDates: false)
+        }
+        .task(id: folder.path) { await load() }
+        // Relu après chaque modification du dossier (le bouton disparaît une fois rangé).
+        .task(id: "\(folder.path)|\(refreshToken)") { await loadSeasons() }
+    }
+
+    private func loadSeasons() async {
+        let url = folder
+        let count: Int? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: SeasonFolders.plan(for: url)?.seasons.count)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        looseSeasons = count
+    }
+
+    private func card(posterHeight: CGFloat, overviewLines: Int, showsCast: Bool, showsDates: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 14) {
+                posterView(height: posterHeight)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(MediaTitleParser.title(for: folder))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(theme.mainText)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let looseSeasons {
+                        Button {
+                            onSortBySeason(folder)
+                        } label: {
+                            Label("Ranger par saison (\(looseSeasons) saisons)", systemImage: "folder.badge.plus")
+                                .font(.system(size: 12))
+                        }
+                        .help("Crée un dossier « Saison XX » par saison et y déplace les épisodes")
+                    }
+                    if let info {
+                        HStack(spacing: 10) {
+                            if let rating = info.rating, rating > 0 {
+                                Label(String(format: "%.1f", rating), systemImage: "star.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(theme.mainText)
+                            }
+                            if let year = info.year {
+                                Text(year)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(theme.mainText.opacity(0.7))
+                            }
+                        }
+                        if !info.genres.isEmpty {
+                            Text(info.genres.prefix(4).joined(separator: " · "))
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.mainText.opacity(0.6))
+                                .lineLimit(1)
+                        }
+                        if overviewLines > 0, !info.overview.isEmpty {
+                            Text(info.overview)
+                                .font(.system(size: 12))
+                                .foregroundStyle(theme.mainText.opacity(0.85))
+                                .lineLimit(overviewLines)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if showsCast, !info.cast.isEmpty {
+                            Text("Distribution : " + info.cast.joined(separator: ", "))
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.mainText.opacity(0.7))
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if showsDates, !dates.isEmpty {
+                VStack(spacing: 3) {
+                    ForEach(dates, id: \.0) { label, value in
+                        HStack {
+                            Text(label)
+                                .foregroundStyle(theme.mainText.opacity(0.55))
+                                .frame(width: 70, alignment: .leading)
+                            Text(value)
+                                .fontWeight(.medium)
+                                .foregroundStyle(theme.mainText)
+                            Spacer(minLength: 0)
+                        }
+                        .font(.system(size: 11))
+                    }
+                }
+            }
+        }
+        .padding(12)
+    }
+
+    @ViewBuilder
+    private func posterView(height: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        if let poster {
+            Image(nsImage: poster)
+                .resizable()
+                .scaledToFill()
+                .frame(width: height * 2 / 3, height: height)
+                .clipShape(shape)
+        } else {
+            shape.fill(theme.mainText.opacity(0.08))
+                .frame(width: height * 2 / 3, height: height)
+                .overlay {
+                    Image(systemName: "film")
+                        .foregroundStyle(theme.mainText.opacity(0.3))
+                }
+        }
+    }
+
+    /// Affiche locale et dates lues hors du fil principal (dossier souvent sur SMB),
+    /// puis fiche TMDB ; son affiche ne sert que s'il n'y en a pas dans le dossier.
+    private func load() async {
+        let url = folder
+        poster = nil
+        info = nil
+        dates = []
+        let local: (NSImage?, [(String, String)]) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: (MediaPosterFinder.posterImage(for: url), Self.dates(for: url)))
+            }
+        }
+        guard !Task.isCancelled else { return }
+        poster = local.0
+        dates = local.1
+        let fetched = await TMDBPosterService.shared.mediaInfo(forTitle: MediaTitleParser.title(for: url))
+        guard !Task.isCancelled, let fetched else { return }
+        info = fetched
+        if poster == nil { poster = fetched.poster }
+    }
+
+    nonisolated private static func dates(for url: URL) -> [(String, String)] {
+        let keys: [(String, URLResourceKey)] = [("Modifié", .contentModificationDateKey),
+                                                ("Créé", .creationDateKey),
+                                                ("Ouvert", .contentAccessDateKey)]
+        guard let values = try? url.resourceValues(forKeys: Set(keys.map(\.1))) else { return [] }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.locale = Locale(identifier: "fr_FR")
+        return keys.compactMap { label, key in
+            (values.allValues[key] as? Date).map { (label, formatter.string(from: $0)) }
+        }
+    }
 }
 
 // MARK: - Aperçu application (.app)
