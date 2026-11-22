@@ -8,7 +8,7 @@ Projet perso : je crée mes propres applications pour me simplifier la vie.
 
 https://github.com/user-attachments/assets/4829a6d3-d25b-4812-a4af-3e9d62515fda
 
-Aussi sur YouTube : https://youtu.be/oE87mwVZvPg
+Aussi sur YouTube : https://youtu.be/oE87mwVZvPg et sur Instagram : https://www.instagram.com/reel/DgCV0qsCiy7/
 
 ## Ce que fait l'app
 
