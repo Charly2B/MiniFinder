@@ -378,7 +378,7 @@ struct ColumnBrowserView: View {
         // Lecture disque (SMB possible) hors du fil principal, comme la sonde d'ouverture.
         let isMedia = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: MediaPosterFinder.isMediaDirectory(in: dir))
+                continuation.resume(returning: SeasonFolders.isMediaFolder(dir))
             }
         }
         if isMedia { mediaFolders.insert(path) }
@@ -1119,7 +1119,7 @@ struct ColumnBrowserView: View {
                 // Un dossier « Saison 01 » se déplie dans la colonne de sa série : pas de fiche à lui.
                 let mediaDirectory = url.pathExtension != "backup"
                     && !SeasonFolders.isSeasonFolder(url)
-                    && MediaPosterFinder.isMediaDirectory(in: url)
+                    && SeasonFolders.isMediaFolder(url)
                 probe = mediaDirectory ? .directoryWithPreview : .directory
             case (true, false):
                 if self.isArchive(url) {
@@ -1206,6 +1206,12 @@ struct ColumnBrowserView: View {
 
         case .previewable:
             truncateAfter()
+            // Épisode ou film d'un dossier de série / film : sa fiche est déjà sous la liste,
+            // pas de colonne d'aperçu en plus (double-clic = lecture).
+            if url.isVideoFile, mediaFolders.contains(intent.source.normalized.path) {
+                postNavigateState()
+                return
+            }
             columns.append(.preview(url))
             postNavigateState()
 
@@ -2410,13 +2416,21 @@ private struct ColumnResizeHandle: View {
 
 // MARK: - Preview colonne
 
-private enum MediaPosterFinder {
+enum MediaPosterFinder {
     /// Cache session-scopé de la détection « dossier média ». NSCache : éviction
     /// automatique sous pression mémoire.
     private static let mediaDirectoryCache = NSCache<NSString, NSNumber>()
 
-    static func posterURL(for url: URL) -> URL? {
-        let isDirectory = url.isDirectory
+    nonisolated static func posterURL(for url: URL, fileManager: FileManager = .default,
+                                     isDirectory knownDirectory: Bool? = nil) -> URL? {
+        let isDirectory: Bool
+        if let knownDirectory {
+            isDirectory = knownDirectory
+        } else {
+            var directoryFlag: ObjCBool = false
+            fileManager.fileExists(atPath: url.path, isDirectory: &directoryFlag)
+            isDirectory = directoryFlag.boolValue
+        }
         let dir = isDirectory ? url : url.deletingLastPathComponent()
         let baseName = isDirectory ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
         let baseCandidates = [
@@ -2432,20 +2446,27 @@ private enum MediaPosterFinder {
         ]
         let imageExtensions = ["jpg", "jpeg", "png", "webp", "tif", "tiff", "heic"]
 
+        // Un seul listing, y compris quand aucune affiche n'existe. Les noms
+        // restent prioritaires dans le même ordre que les anciennes sondes.
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.isHiddenKey], options: []
+        ) else { return nil }
+        let byName = Dictionary(entries.map { ($0.lastPathComponent, $0) }, uniquingKeysWith: { first, _ in first })
+        let caseSensitive = (try? dir.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+            .volumeSupportsCaseSensitiveNames ?? true
+        let foldedNames = caseSensitive ? [:] : Dictionary(entries.map { ($0.lastPathComponent.lowercased(), $0) },
+                                                          uniquingKeysWith: { first, _ in first })
         for name in baseCandidates + genericCandidates {
             for ext in imageExtensions {
-                let candidate = dir.appendingPathComponent(name).appendingPathExtension(ext)
-                if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+                let candidate = "\(name).\(ext)"
+                if let match = byName[candidate] ?? foldedNames[candidate.lowercased()] { return match }
             }
         }
 
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return nil }
-
-        let imageFiles = files.filter { imageExtensions.contains($0.pathExtension.lowercased()) }
+        let imageFiles = entries.filter {
+            imageExtensions.contains($0.pathExtension.lowercased())
+                && (try? $0.resourceValues(forKeys: [.isHiddenKey]).isHidden) != true
+        }
         let normalizedBase = normalizedMediaName(baseName)
 
         if let match = imageFiles.first(where: {
@@ -2460,9 +2481,13 @@ private enum MediaPosterFinder {
         }
     }
 
-    static func posterImage(for url: URL) -> NSImage? {
-        guard let posterURL = posterURL(for: url) else { return nil }
-        return NSImage(contentsOf: posterURL)
+    nonisolated static func posterImage(for url: URL, isDirectory: Bool? = nil) -> NSImage? {
+        guard let posterURL = posterURL(for: url, isDirectory: isDirectory),
+              let bytes = try? Data(contentsOf: posterURL), let image = NSImage(data: bytes),
+              let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        // Lire et décoder ici : NSImage(contentsOf:) pouvait reporter la lecture
+        // SMB jusqu'au dessin de l'image sur le fil de l'interface.
+        return NSImage(cgImage: bitmap, size: image.size)
     }
 
     static func containsMediaCandidate(in url: URL) -> Bool {
@@ -2528,7 +2553,7 @@ private enum MediaPosterFinder {
         return found
     }
 
-    private static func normalizedMediaName(_ value: String) -> String {
+    nonisolated private static func normalizedMediaName(_ value: String) -> String {
         value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
             .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "", options: .regularExpression)
             .lowercased()
@@ -2553,44 +2578,89 @@ private final class VideoMetaCache {
     func setResolution(_ value: String, _ path: String) { resolutions.setObject(value as NSString, forKey: path as NSString) }
 }
 
+/// Valeurs locales regroupées pour éviter les accès disque depuis le rendu SwiftUI.
+nonisolated struct FilePreviewLocalData: @unchecked Sendable {
+    let url: URL
+    var icon: NSImage? = nil
+    var poster: NSImage? = nil
+    var isDirectory = false
+    var fileSize = ""
+    var dateModified = "—"
+    var dateCreated = "—"
+    var dateAccessed = "—"
+
+    static func read(_ url: URL) -> FilePreviewLocalData {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey,
+            .contentModificationDateKey, .creationDateKey, .contentAccessDateKey]
+        let values = try? url.resourceValues(forKeys: keys)
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.locale = Locale(identifier: "fr_FR")
+        func date(_ value: Date?) -> String { value.map(formatter.string(from:)) ?? "—" }
+        var result = FilePreviewLocalData(url: url)
+        result.icon = NSWorkspace.shared.icon(forFile: url.path)
+        result.isDirectory = values?.isDirectory ?? false
+        result.fileSize = ByteCountFormatter.string(fromByteCount: Int64(values?.fileSize ?? 0), countStyle: .file)
+        result.dateModified = date(values?.contentModificationDate)
+        result.dateCreated = date(values?.creationDate)
+        result.dateAccessed = date(values?.contentAccessDate)
+        if url.isVideoFile {
+            result.poster = MediaPosterFinder.posterImage(for: url, isDirectory: result.isDirectory)
+        }
+        return result
+    }
+}
+
+@MainActor
+final class FilePreviewLocalLoader: ObservableObject {
+    @Published private(set) var data: FilePreviewLocalData?
+    private var generation = UUID()
+    private let read: @Sendable (URL) -> FilePreviewLocalData
+
+    init(read: @escaping @Sendable (URL) -> FilePreviewLocalData = FilePreviewLocalData.read) {
+        self.read = read
+    }
+
+    func load(_ url: URL) async -> UUID? {
+        guard !Task.isCancelled else { return nil }
+        let request = UUID()
+        generation = request
+        data = nil
+        let reader = read
+        let result: FilePreviewLocalData = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: reader(url))
+            }
+        }
+        guard !Task.isCancelled, isCurrent(request) else { return nil }
+        data = result
+        return request
+    }
+
+    func isCurrent(_ request: UUID) -> Bool { generation == request }
+
+    func invalidate() {
+        generation = UUID()
+        data = nil
+    }
+}
+
 private struct FilePreviewColumnView: View {
     @EnvironmentObject var theme: ThemeStore
     let fileURL: URL
+    @StateObject private var localLoader = FilePreviewLocalLoader()
 
     @State private var videoPoster: NSImage? = nil
     @State private var mediaInfo: TMDBMediaInfo? = nil
     @State private var videoThumbnail: NSImage? = nil
     @State private var videoDuration: String    = ""
     @State private var videoResolution: String  = ""
+    @State private var thumbnailRequest: QLThumbnailGenerator.Request?
 
     private var isVideo: Bool {
         fileURL.isVideoFile
     }
-
-    private var isMediaPreview: Bool {
-        isVideo || (fileURL.isDirectory && (MediaPosterFinder.posterURL(for: fileURL) != nil || MediaTitleParser.isLikelyMediaDirectory(fileURL) || MediaPosterFinder.containsMediaCandidate(in: fileURL)))
-    }
-
-    // ── Métadonnées ──────────────────────────────────────────────────────────
-
-    private var fileSize: String {
-        let bytes = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-    }
-
-    private func formattedDate(_ key: URLResourceKey) -> String {
-        guard let date = (try? fileURL.resourceValues(forKeys: [key]))?
-            .allValues[key] as? Date else { return "—" }
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        f.locale    = Locale(identifier: "fr_FR")
-        return f.string(from: date)
-    }
-
-    private var dateModified: String { formattedDate(.contentModificationDateKey) }
-    private var dateCreated:  String { formattedDate(.creationDateKey) }
-    private var dateAccessed: String { formattedDate(.contentAccessDateKey) }
 
     // ── Body ─────────────────────────────────────────────────────────────────
 
@@ -2599,7 +2669,7 @@ private struct FilePreviewColumnView: View {
 
             // ── Header ────────────────────────────────────────────────────────
             HStack(spacing: 8) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: fileURL.path))
+                Image(nsImage: localLoader.data?.icon ?? NSImage())
                     .resizable().frame(width: 20, height: 20)
                 Text(fileURL.lastPathComponent)
                     .foregroundStyle(theme.mainText)
@@ -2620,14 +2690,19 @@ private struct FilePreviewColumnView: View {
 
             Divider()
 
-            if isMediaPreview {
+            if isVideo {
                 videoPreview
             } else {
                 QuickLookPreview(url: fileURL).background(.clear)
             }
         }
-        .onAppear { if isMediaPreview { loadVideoMetadata() } }
-        .onChange(of: fileURL) { _, _ in if isMediaPreview { loadVideoMetadata() } }
+        // Seuls les fichiers atteignent cette vue ; les dossiers médias ont
+        // leur fiche sous la liste. Aucun test disque dans le body.
+        .task(id: fileURL) { await loadVideoMetadata() }
+        .onDisappear {
+            localLoader.invalidate()
+            cancelThumbnail()
+        }
     }
 
     // ── Vue vidéo ─────────────────────────────────────────────────────────────
@@ -2664,7 +2739,7 @@ private struct FilePreviewColumnView: View {
                         .frame(maxWidth: .infinity, minHeight: 260)
                     }
 
-                    Text(MediaTitleParser.title(for: fileURL))
+                    Text(MediaTitleParser.clean(fileURL.deletingPathExtension().lastPathComponent))
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(theme.mainText)
                         .multilineTextAlignment(.center)
@@ -2701,15 +2776,15 @@ private struct FilePreviewColumnView: View {
                         metaRow(icon: "aspectratio.fill",     label: "Résolution", value: videoResolution)
                         Divider().padding(.leading, 36)
                     }
-                    if !fileURL.isDirectory {
-                        metaRow(icon: "scalemass.fill",       label: "Taille",     value: fileSize)
+                    if localLoader.data?.isDirectory != true {
+                        metaRow(icon: "scalemass.fill",       label: "Taille",     value: localLoader.data?.fileSize ?? "—")
                         Divider().padding(.leading, 36)
                     }
-                    metaRow(icon: "pencil.and.clock",         label: "Modifié",    value: dateModified)
+                    metaRow(icon: "pencil.and.clock",         label: "Modifié",    value: localLoader.data?.dateModified ?? "—")
                     Divider().padding(.leading, 36)
-                    metaRow(icon: "calendar.badge.plus",      label: "Créé",       value: dateCreated)
+                    metaRow(icon: "calendar.badge.plus",      label: "Créé",       value: localLoader.data?.dateCreated ?? "—")
                     Divider().padding(.leading, 36)
-                    metaRow(icon: "eye.fill",                 label: "Ouvert",     value: dateAccessed)
+                    metaRow(icon: "eye.fill",                 label: "Ouvert",     value: localLoader.data?.dateAccessed ?? "—")
                 }
                 .padding(.vertical, 4)
             }
@@ -2787,17 +2862,33 @@ private struct FilePreviewColumnView: View {
 
     // ── Chargement miniature ──────────────────────────────────────────────────
 
-    private func loadVideoMetadata() {
-        videoPoster     = MediaPosterFinder.posterImage(for: fileURL)
+    private func loadVideoMetadata() async {
+        guard !Task.isCancelled else { return }
+        cancelThumbnail()
+        videoPoster     = nil
         videoThumbnail  = nil
         videoDuration   = ""
         videoResolution = ""
         mediaInfo       = nil
 
         let url = fileURL
-        loadMediaInfo(for: url)
+        guard let request = await localLoader.load(url) else { return }
+        videoPoster = localLoader.data?.poster
+        guard !Task.isCancelled, localLoader.isCurrent(request), isVideo else { return }
 
-        guard isVideo else { return }
+        // Deux tâches structurées : changer de fichier annule aussi TMDB et
+        // les lectures AVFoundation. Les callbacks QL vérifient le même jeton.
+        async let info: Void = loadMediaInfo(for: url, request: request)
+        await loadVideoTechnicalMetadata(for: url, request: request)
+        await info
+    }
+
+    private func cancelThumbnail() {
+        if let thumbnailRequest { QLThumbnailGenerator.shared.cancel(thumbnailRequest) }
+        thumbnailRequest = nil
+    }
+
+    private func loadVideoTechnicalMetadata(for url: URL, request: UUID) async {
 
         // Cache : réutilise miniature/durée/résolution déjà extraites pour ce fichier.
         let cachePath = url.path
@@ -2808,6 +2899,12 @@ private struct FilePreviewColumnView: View {
             return
         }
 
+        async let thumbnail: Void = loadVideoThumbnail(for: url, request: request)
+        await loadVideoAssetMetadata(for: url, request: request)
+        await thumbnail
+    }
+
+    private func loadVideoThumbnail(for url: URL, request: UUID) async {
         // ── QLThumbnailGenerator en PREMIER (marche pour tous formats y compris MKV) ──
         let req = QLThumbnailGenerator.Request(
             fileAt: url,
@@ -2815,85 +2912,89 @@ private struct FilePreviewColumnView: View {
             scale: 2,
             representationTypes: .thumbnail
         )
-        QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { rep, error in
-            if let img = rep?.nsImage {
-                DispatchQueue.main.async {
-                    self.videoThumbnail = img
-                    VideoMetaCache.shared.setThumbnail(img, cachePath)
-                }
-            }
+        thumbnailRequest = req
+        let representation = try? await withTaskCancellationHandler {
+            try await QLThumbnailGenerator.shared.generateBestRepresentation(for: req)
+        } onCancel: {
+            QLThumbnailGenerator.shared.cancel(req)
         }
+        guard !Task.isCancelled, localLoader.isCurrent(request), let image = representation?.nsImage else { return }
+        videoThumbnail = image
+        VideoMetaCache.shared.setThumbnail(image, url.path)
+    }
+
+    private func loadVideoAssetMetadata(for url: URL, request: UUID) async {
+        let cachePath = url.path
 
         // ── AVFoundation pour durée + résolution ──────────────────────────────
         // @MainActor : les @State (videoDuration…) et VideoMetaCache doivent être
         // touchés sur le thread principal ; les load() AVFoundation restent async.
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
-        Task { @MainActor in
-            let duration = try? await asset.load(.duration)
-            let secs = duration.map(CMTimeGetSeconds) ?? 0
-            if secs > 1 {
-                let h = Int(secs) / 3600
-                let m = (Int(secs) % 3600) / 60
-                let s = Int(secs) % 60
-                videoDuration = h > 0
-                    ? String(format: "%d:%02d:%02d", h, m, s)
-                    : String(format: "%d:%02d", m, s)
-                VideoMetaCache.shared.setDuration(videoDuration, cachePath)
-            }
+        let duration = try? await asset.load(.duration)
+        guard !Task.isCancelled, localLoader.isCurrent(request) else { return }
+        let loadedSeconds = duration.map(CMTimeGetSeconds) ?? 0
+        let secs = loadedSeconds.isFinite ? loadedSeconds : 0
+        if secs > 1 {
+            let h = Int(secs) / 3600
+            let m = (Int(secs) % 3600) / 60
+            let s = Int(secs) % 60
+            videoDuration = h > 0
+                ? String(format: "%d:%02d:%02d", h, m, s)
+                : String(format: "%d:%02d", m, s)
+            VideoMetaCache.shared.setDuration(videoDuration, cachePath)
+        }
 
-            if let track = try? await asset.loadTracks(withMediaType: .video).first,
-               let naturalSize = try? await track.load(.naturalSize),
-               let preferredTransform = try? await track.load(.preferredTransform) {
-                let size = naturalSize.applying(preferredTransform)
-                let w = Int(abs(size.width)); let h = Int(abs(size.height))
-                if w > 0 && h > 0 {
-                    let label: String
-                    switch h {
-                    case 2160...: label = "4K UHD"
-                    case 1080...: label = "1080p HD"
-                    case 720...:  label = "720p HD"
-                    default:      label = "SD"
-                    }
-                    videoResolution = "\(w) × \(h)  \(label)"
-                    VideoMetaCache.shared.setResolution(videoResolution, cachePath)
+        if let track = try? await asset.loadTracks(withMediaType: .video).first,
+           let naturalSize = try? await track.load(.naturalSize),
+           let preferredTransform = try? await track.load(.preferredTransform) {
+            guard !Task.isCancelled, localLoader.isCurrent(request) else { return }
+            let size = naturalSize.applying(preferredTransform)
+            let w = Int(abs(size.width)); let h = Int(abs(size.height))
+            if w > 0 && h > 0 {
+                let label: String
+                switch h {
+                case 2160...: label = "4K UHD"
+                case 1080...: label = "1080p HD"
+                case 720...:  label = "720p HD"
+                default:      label = "SD"
                 }
+                videoResolution = "\(w) × \(h)  \(label)"
+                VideoMetaCache.shared.setResolution(videoResolution, cachePath)
             }
+        }
 
-            // AVAssetImageGenerator en fallback si QL n'a rien donné
-            guard videoThumbnail == nil else { return }
-            let gen = AVAssetImageGenerator(asset: asset)
-            gen.appliesPreferredTrackTransform = true
-            gen.maximumSize = CGSize(width: 1280, height: 720)
-            gen.requestedTimeToleranceBefore = CMTime(seconds: 120, preferredTimescale: 1)
-            gen.requestedTimeToleranceAfter = CMTime(seconds: 120, preferredTimescale: 1)
-            for offset in [secs * 0.2, secs * 0.1, 60, 30, 10, 5, 2, 0].map({ max($0, 0) }) {
-                let time = CMTime(seconds: offset, preferredTimescale: 1)
-                do {
-                    let cgImage = try await gen.image(at: time).image
-                    let img = NSImage(cgImage: cgImage, size: .zero)
-                    videoThumbnail = img
-                    VideoMetaCache.shared.setThumbnail(img, cachePath)
-                    return
-                } catch {
-                    continue
-                }
+        // AVAssetImageGenerator en fallback si QL n'a rien donné.
+        guard !Task.isCancelled, localLoader.isCurrent(request), videoThumbnail == nil else { return }
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 1280, height: 720)
+        gen.requestedTimeToleranceBefore = CMTime(seconds: 120, preferredTimescale: 1)
+        gen.requestedTimeToleranceAfter = CMTime(seconds: 120, preferredTimescale: 1)
+        for offset in [secs * 0.2, secs * 0.1, 60, 30, 10, 5, 2, 0].map({ max($0, 0) }) {
+            guard !Task.isCancelled, localLoader.isCurrent(request) else { return }
+            let time = CMTime(seconds: offset, preferredTimescale: 1)
+            do {
+                let cgImage = try await gen.image(at: time).image
+                guard !Task.isCancelled, localLoader.isCurrent(request) else { return }
+                let img = NSImage(cgImage: cgImage, size: .zero)
+                videoThumbnail = img
+                VideoMetaCache.shared.setThumbnail(img, cachePath)
+                return
+            } catch {
+                continue
             }
         }
     }
 
-    private func loadMediaInfo(for url: URL) {
-        let title = MediaTitleParser.title(for: url)
-        Task {
-            let info = await TMDBPosterService.shared.mediaInfo(forTitle: title)
-            guard let info else { return }
-            await MainActor.run {
-                guard self.fileURL == url else { return }
-                self.mediaInfo = info
-                // Utilise le poster TMDB si aucun poster local n'a été trouvé.
-                if self.videoPoster == nil, let poster = info.poster {
-                    self.videoPoster = poster
-                }
-            }
+    private func loadMediaInfo(for url: URL, request: UUID) async {
+        guard !Task.isCancelled, localLoader.isCurrent(request) else { return }
+        let title = MediaTitleParser.clean(url.deletingPathExtension().lastPathComponent)
+        let info = await TMDBPosterService.shared.mediaInfo(forTitle: title)
+        guard !Task.isCancelled, localLoader.isCurrent(request), let info else { return }
+        self.mediaInfo = info
+        // Utilise le poster TMDB si aucun poster local n'a été trouvé.
+        if self.videoPoster == nil, let poster = info.poster {
+            self.videoPoster = poster
         }
     }
 
@@ -2922,10 +3023,14 @@ private struct MediaFolderLayout: ViewModifier {
             VStack(spacing: 0) {
                 content.frame(height: showsCard ? max(0, total - 1 - cardSpace) : nil)
                 if showsCard {
-                    Divider()
-                    MediaFolderCard(folder: folder, refreshToken: refreshToken, onSortBySeason: onSortBySeason)
-                        .frame(height: cardSpace, alignment: .top)
-                        .clipped()
+                    // Fiche posée en bas de la colonne (demande explicite) : l'espace libre reste
+                    // entre les épisodes et la fiche, le trait de séparation suit la fiche.
+                    VStack(spacing: 0) {
+                        Divider()
+                        MediaFolderCard(folder: folder, refreshToken: refreshToken, onSortBySeason: onSortBySeason)
+                    }
+                    .frame(height: cardSpace + 1, alignment: .bottom)
+                    .clipped()
                 }
             }
         }
@@ -2975,7 +3080,7 @@ private struct MediaFolderCard: View {
             HStack(alignment: .top, spacing: 14) {
                 posterView(height: posterHeight)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(MediaTitleParser.title(for: folder))
+                    Text(MediaTitleParser.clean(folder.lastPathComponent))
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(theme.mainText)
                         .lineLimit(2)
@@ -3080,7 +3185,7 @@ private struct MediaFolderCard: View {
         guard !Task.isCancelled else { return }
         poster = local.0
         dates = local.1
-        let fetched = await TMDBPosterService.shared.mediaInfo(forTitle: MediaTitleParser.title(for: url))
+        let fetched = await TMDBPosterService.shared.mediaInfo(forTitle: MediaTitleParser.clean(url.lastPathComponent))
         guard !Task.isCancelled, let fetched else { return }
         info = fetched
         if poster == nil { poster = fetched.poster }

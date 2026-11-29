@@ -4,6 +4,13 @@ import UniformTypeIdentifiers
 import QuickLookThumbnailing
 import QuickLookUI
 
+/// Valeurs préparées hors interface et réutilisées pendant le filtrage.
+nonisolated private struct ColumnRowPresentation: Sendable {
+    let detail: String
+    let nameWidth: CGFloat
+    let detailWidth: CGFloat
+}
+
 private final class MiniFinderTableRowView: NSTableRowView {
     var selectionColor: NSColor = NSColor.controlAccentColor.withAlphaComponent(0.22)
 
@@ -487,9 +494,13 @@ struct ColumnTableView: NSViewRepresentable {
         // thumbnails seraient sinon conservés par colonne jusqu'à la fermeture).
         private let thumbnailCache = NSCache<NSString, NSImage>()
         private var pendingThumbnails: Set<String> = []
-        // Cache du texte de détail (date/taille) par chemin — évite de relire
-        // resourceValues à chaque rendu de cellule. Vidé à chaque reload().
-        private var detailCache: [String: String] = [:]
+        // Textes et mesures exactes d'un listing, jamais recalculés pendant le rendu.
+        private var rowPresentations: [String: ColumnRowPresentation] = [:]
+        private var childPresentations: [String: [String: ColumnRowPresentation]] = [:]
+        /// Frontière de mesure, remplaçable pour contrôler les lectures lentes en test.
+        var measureText: @Sendable (String, CGFloat) -> CGFloat = { text, pointSize in
+            (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: pointSize)]).width
+        }
         private static let imageExtensions: Set<String> = [
             "png", "jpg", "jpeg", "gif", "heic", "heif",
             "tiff", "tif", "bmp", "webp", "ico", "icns"
@@ -618,6 +629,7 @@ struct ColumnTableView: NSViewRepresentable {
         }
 
         deinit {
+            filterTask?.cancel()
             dirWatchSource?.cancel()
         }
 
@@ -627,16 +639,32 @@ struct ColumnTableView: NSViewRepresentable {
         private var loadedGeneration: UUID?
         private var reloadCompletions: [() -> Void] = []
         private var deferredRowsUpdate = false
+        private var filterGeneration = UUID()
+        private var filterTask: Task<Void, Never>?
+
+        /// Copie indépendante : un changement de tri du panneau n'altère pas un listing en vol.
+        private func sortingSnapshot() -> SortStore {
+            let snapshot = SortStore(namespace: pane.namespace, defaults: pane.defaults)
+            snapshot.field = pane.sortStore.field
+            snapshot.order = pane.sortStore.order
+            snapshot.foldersFirst = pane.sortStore.foldersFirst
+            return snapshot
+        }
 
         func reload(directory: URL, completion: (() -> Void)? = nil) {
             let changedDirectory = self.directory.path != directory.path
             self.directory = directory
             let generation = UUID()
             reloadGeneration = generation
+            loadedGeneration = nil
+            filterGeneration = UUID()
+            filterTask?.cancel()
             cancelSpringOpen()
             if changedDirectory {
                 expandedFolders = []
                 childrenByFolder = [:]
+                childPresentations = [:]
+                rowPresentations = [:]
             } else {
                 expandedFolders.forEach { loadChildren(ofPath: $0) }
             }
@@ -649,16 +677,18 @@ struct ColumnTableView: NSViewRepresentable {
             }
             if let completion { reloadCompletions.append(completion) }
             updateDirectoryWatch()
-            detailCache.removeAll()
             let dir = directory
             let showHidden = UserDefaults.standard.bool(forKey: Self.showHiddenKey)
-            let sort = pane.sortStore
+            let sort = sortingSnapshot()
+            let sortField = sort.field
+            let measure: @Sendable (String, CGFloat) -> CGFloat = measureText
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 // Énumération préchargée : les valeurs de tri (dossier, taille,
                 // dates) sont lues en UN SEUL appel système au lieu d'un stat
                 // par fichier — gros gain sur les montages SMB.
                 let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey,
-                                                 .contentModificationDateKey, .creationDateKey]
+                                                 .contentModificationDateKey, .creationDateKey,
+                                                 .addedToDirectoryDateKey]
                 var urls = (try? FileManager.default.contentsOfDirectory(
                     at: dir,
                     includingPropertiesForKeys: Array(keys),
@@ -671,12 +701,13 @@ struct ColumnTableView: NSViewRepresentable {
                     urls = showHidden ? backups + urls : backups
                 }
                 let sorted = sort.sort(urls)
+                let presentations = Self.preparePresentations(sorted, field: sortField, measure: measure)
                 DispatchQueue.main.async {
                     guard let self, self.reloadGeneration == generation else { return }
                     self.allItems = sorted
+                    self.rowPresentations = presentations
                     self.loadedGeneration = generation
                     self.applyFilter()
-                    self.finishReloadCompletions()
                 }
             }
         }
@@ -691,34 +722,84 @@ struct ColumnTableView: NSViewRepresentable {
 
         /// Recalcule `items` à partir de `allItems` selon le filtre courant, puis recharge.
         func applyFilter() {
+            filterTask?.cancel()
+            let generation = UUID()
+            filterGeneration = generation
             // Recharger une cellule éditée retire son champ de renommage.
             guard renameURL == nil else { deferredRowsUpdate = true; return }
+            // Le premier résultat doit annoncer sa largeur finale, y compris pour un dossier vide.
+            guard loadedGeneration == reloadGeneration else { return }
             deferredRowsUpdate = false
             let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
             let criteria = filterCriteria
-            func matches(_ url: URL) -> Bool {
-                if let criteria { return criteria.matches(url) }
+            let source = allItems
+            let expanded = expandedFolders
+            let children = childrenByFolder
+            let presentations = rowPresentations
+            let reload = reloadGeneration
+            let directoryPath = directory.standardizedFileURL.path
+            filterTask = Task.detached(priority: .userInitiated) { [weak self] in
+                // Une saison dépliée reste visible si un épisode correspond au filtre.
+                var visible: [URL] = []
+                var maxText: CGFloat = 0
+                var maxDetail: CGFloat = 0
+                for item in source {
+                    guard !Task.isCancelled else { return }
+                    let key = item.standardizedFileURL.path
+                    let matchingChildren = expanded.contains(key)
+                        ? (children[key] ?? []).filter { Self.matchesFilter($0, query: query, criteria: criteria) } : []
+                    guard Self.matchesFilter(item, query: query, criteria: criteria) || !matchingChildren.isEmpty else { continue }
+                    visible.append(item)
+                    visible += matchingChildren
+                    // Les épisodes dépliés ne contribuent pas à la largeur de la colonne.
+                    if item.deletingLastPathComponent().standardizedFileURL.path == directoryPath,
+                       let presentation = presentations[item.path] {
+                        maxText = max(maxText, presentation.nameWidth)
+                        maxDetail = max(maxDetail, presentation.detailWidth)
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                let filtered = visible
+                let textWidth = maxText
+                let detailWidth = maxDetail
+                await self?.publishFilteredRows(filtered, maxText: textWidth, maxDetail: detailWidth,
+                                                generation: generation, reload: reload)
+            }
+        }
+
+        private func publishFilteredRows(_ rows: [URL], maxText: CGFloat, maxDetail: CGFloat,
+                                         generation: UUID, reload: UUID) {
+            guard filterGeneration == generation, reloadGeneration == reload else { return }
+            guard renameURL == nil else { deferredRowsUpdate = true; return }
+            replaceRows(with: rows)
+            reportPreferredWidth(maxText: maxText, maxDetail: maxDetail)
+            reportContentHeight()
+            finishReloadCompletions()
+        }
+
+        /// Même sémantique que SavedSearch.matches, exécutée sur le snapshot hors interface.
+        nonisolated private static func matchesFilter(_ url: URL, query: String, criteria: SavedSearch?) -> Bool {
+            guard let criteria else {
                 return query.isEmpty || url.lastPathComponent.lowercased().contains(query)
             }
-            // Une saison dépliée reste visible si l'un de ses épisodes correspond au filtre.
-            var visible: [URL] = []
-            for item in allItems {
-                let children = expandedFolders.contains(item.path)
-                    ? (childrenByFolder[item.path] ?? []).filter(matches) : []
-                guard matches(item) || !children.isEmpty else { continue }
-                visible.append(item)
-                visible += children
+            let name = criteria.nameContains.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty && !url.lastPathComponent.localizedCaseInsensitiveContains(name) { return false }
+            let ext = criteria.fileExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if !ext.isEmpty && url.pathExtension.caseInsensitiveCompare(ext) != .orderedSame { return false }
+            if let after = criteria.modifiedAfter {
+                guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                      date >= after else { return false }
             }
-            replaceRows(with: visible)
-            reportPreferredWidth()
-            reportContentHeight()
+            return true
         }
 
         /// Hauteur réelle des lignes (espacement et marges du défilement compris).
         private func reportContentHeight() {
             guard let report = onContentHeight else { return }
+            let generation = filterGeneration
             DispatchQueue.main.async { [weak self] in
-                guard let self, let tableView = self.tableView else { return }
+                guard let self, self.filterGeneration == generation, let tableView = self.tableView else { return }
                 let rows = tableView.numberOfRows > 0 ? tableView.rect(ofRow: tableView.numberOfRows - 1).maxY : 0
                 let insets = self.scrollView.map { $0.contentInsets.top + $0.contentInsets.bottom } ?? 0
                 report(ceil(rows + insets))
@@ -787,6 +868,7 @@ struct ColumnTableView: NSViewRepresentable {
             if !value {
                 expandedFolders = []
                 childrenByFolder = [:]
+                childPresentations = [:]
             }
             applyColumnSizing()
             applyFilter()
@@ -812,13 +894,18 @@ struct ColumnTableView: NSViewRepresentable {
             url.deletingLastPathComponent().standardizedFileURL.path != directory.standardizedFileURL.path
         }
 
+        /// Seuls les dossiers de saison se déplient ; tout autre sous-dossier s'ouvre en colonne.
         func isExpandable(_ url: URL) -> Bool {
-            guard expandsSubfolders, !isNested(url), !url.isApplication else { return false }
+            guard expandsSubfolders, !isNested(url), !url.isApplication,
+                  SeasonFolders.isSeasonFolder(url) else { return false }
             return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
         }
 
+        /// Même chemin quelle que soit son écriture (« /var » ou « /private/var », lien, « .. »).
+        static func expansionKey(_ url: URL) -> String { url.standardizedFileURL.path }
+
         func toggleExpansion(of url: URL) {
-            let key = url.path
+            let key = Self.expansionKey(url)
             if expandedFolders.remove(key) != nil {
                 applyFilter()
                 return
@@ -831,16 +918,23 @@ struct ColumnTableView: NSViewRepresentable {
         private func loadChildren(ofPath path: String) {
             let folder = URL(fileURLWithPath: path, isDirectory: true)
             let showHidden = UserDefaults.standard.bool(forKey: Self.showHiddenKey)
-            let sort = pane.sortStore
+            let sort = sortingSnapshot()
+            let sortField = sort.field
+            let generation = reloadGeneration
+            let measure: @Sendable (String, CGFloat) -> CGFloat = measureText
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
+                let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey,
+                                              .creationDateKey, .addedToDirectoryDateKey]
                 let urls = (try? FileManager.default.contentsOfDirectory(
                     at: folder, includingPropertiesForKeys: keys,
                     options: showHidden ? [] : [.skipsHiddenFiles])) ?? []
                 let sorted = sort.sort(urls)
+                let presentations = Self.preparePresentations(sorted, field: sortField, measure: measure,
+                                                               measuresWidths: false)
                 DispatchQueue.main.async {
-                    guard let self, self.expandedFolders.contains(path) else { return }
+                    guard let self, self.reloadGeneration == generation, self.expandedFolders.contains(path) else { return }
                     self.childrenByFolder[path] = sorted
+                    self.childPresentations[path] = presentations
                     self.applyFilter()
                 }
             }
@@ -863,37 +957,14 @@ struct ColumnTableView: NSViewRepresentable {
             if isExpandable(url) { toggleExpansion(of: url) }
         }
 
-        private func reportPreferredWidth() {
+        private func reportPreferredWidth(maxText: CGFloat, maxDetail: CGFloat) {
             // Largeur fixée manuellement (poignée définie) : prime sur le
             // calcul auto, on la rejoue telle quelle.
             if let custom = customColumnWidth {
-                DispatchQueue.main.async {
-                    self.onPreferredWidth(custom)
-                    if let col = self.tableView?.tableColumns.first {
-                        col.width = custom
-                    }
-                    if self.expandsSubfolders { self.tableView?.sizeLastColumnToFit() }
-                }
+                onPreferredWidth(custom)
+                tableView?.tableColumns.first?.width = custom
+                if expandsSubfolders { tableView?.sizeLastColumnToFit() }
                 return
-            }
-            let font  = NSFont.systemFont(ofSize: 13)
-            let attrs: [NSAttributedString.Key: Any] = [.font: font]
-            // Les épisodes d'une saison dépliée ne comptent pas : déplier ne doit pas
-            // élargir la colonne (ni la fenêtre). Leurs noms se tronquent au milieu.
-            let measured = items.filter { !isNested($0) }
-            var maxText: CGFloat = 0
-            for u in measured {
-                let w = (u.lastPathComponent as NSString).size(withAttributes: attrs).width
-                if w > maxText { maxText = w }
-            }
-            // Largeur de la valeur de tri affichée à droite (date/taille)
-            let detailFont: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10)]
-            var maxDetail: CGFloat = 0
-            for u in measured {
-                let s = detailString(for: u)
-                guard !s.isEmpty else { continue }
-                let w = (s as NSString).size(withAttributes: detailFont).width
-                if w > maxDetail { maxDetail = w }
             }
             let detailSpace = maxDetail > 0 ? maxDetail + 6 : 0
             // Largeur du scroller vertical (réservée en dehors de la colonne)
@@ -906,14 +977,10 @@ struct ColumnTableView: NSViewRepresentable {
             let columnWidth = max(content, 160)
             // Largeur totale du cadre = colonne + scroller (le scroller ne recouvre pas la colonne)
             let frameWidth  = columnWidth + scroller
-            DispatchQueue.main.async {
-                self.onPreferredWidth(frameWidth)
-                // La colonne s'arrête avant le scroller
-                if let col = self.tableView?.tableColumns.first {
-                    col.width = columnWidth
-                }
-                if self.expandsSubfolders { self.tableView?.sizeLastColumnToFit() }
-            }
+            onPreferredWidth(frameWidth)
+            // La colonne s'arrête avant le scroller.
+            tableView?.tableColumns.first?.width = columnWidth
+            if expandsSubfolders { tableView?.sizeLastColumnToFit() }
         }
 
         // MARK: DataSource
@@ -974,7 +1041,7 @@ struct ColumnTableView: NSViewRepresentable {
             let expandable = isExpandable(url)
             chevron.isHidden = !expandable
             if expandable {
-                let open = expandedFolders.contains(url.path)
+                let open = expandedFolders.contains(Self.expansionKey(url))
                 chevron.image = NSImage(systemSymbolName: open ? "chevron.down" : "chevron.right",
                                         accessibilityDescription: open ? "Replier" : "Déplier")
                 chevron.contentTintColor = readableTextNSColor(forBgHex: theme.hexValue(for: colorThemeKey))
@@ -1046,37 +1113,48 @@ struct ColumnTableView: NSViewRepresentable {
             return cell
         }
 
-        // Formateur de date partagé (date seule : 12/05/2026)
-        private static let dateFormatter: DateFormatter = {
-            let f = DateFormatter()
-            f.dateStyle = .short
-            f.timeStyle = .none
-            return f
-        }()
-
         /// Texte secondaire affiché à droite (date/taille), avec cache par chemin.
         private func detailString(for url: URL) -> String {
-            if let cached = detailCache[url.path] { return cached }
-            let value = computeDetailString(for: url)
-            detailCache[url.path] = value
-            return value
+            if let presentation = rowPresentations[url.path] { return presentation.detail }
+            let folder = Self.expansionKey(url.deletingLastPathComponent())
+            return childPresentations[folder]?[url.path]?.detail ?? ""
+        }
+
+        nonisolated private static func preparePresentations(
+            _ urls: [URL], field: SortField, measure: @Sendable (String, CGFloat) -> CGFloat,
+            measuresWidths: Bool = true
+        ) -> [String: ColumnRowPresentation] {
+            // Chaque préparation possède son formateur : aucun état mutable partagé entre threads.
+            let formatter = DateFormatter()
+            formatter.dateStyle = .short
+            formatter.timeStyle = .none
+            var result: [String: ColumnRowPresentation] = [:]
+            result.reserveCapacity(urls.count)
+            for url in urls {
+                let detail = computeDetailString(for: url, field: field, formatter: formatter)
+                result[url.path] = ColumnRowPresentation(
+                    detail: detail,
+                    nameWidth: measuresWidths ? measure(url.lastPathComponent, 13) : 0,
+                    detailWidth: measuresWidths && !detail.isEmpty ? measure(detail, 10) : 0)
+            }
+            return result
         }
 
         /// Calcule le texte de détail selon le critère de tri actif.
-        private func computeDetailString(for url: URL) -> String {
-            switch pane.sortStore.field {
+        nonisolated private static func computeDetailString(for url: URL, field: SortField, formatter: DateFormatter) -> String {
+            switch field {
             case .dateModif:
                 let v = try? url.resourceValues(forKeys: [.contentModificationDateKey])
-                return v?.contentModificationDate.map { Self.dateFormatter.string(from: $0) } ?? ""
+                return v?.contentModificationDate.map { formatter.string(from: $0) } ?? ""
             case .dateCreate:
                 let v = try? url.resourceValues(forKeys: [.creationDateKey])
-                return v?.creationDate.map { Self.dateFormatter.string(from: $0) } ?? ""
+                return v?.creationDate.map { formatter.string(from: $0) } ?? ""
             case .dateAdded:
                 let v = try? url.resourceValues(forKeys: [.addedToDirectoryDateKey])
-                return v?.addedToDirectoryDate.map { Self.dateFormatter.string(from: $0) } ?? ""
+                return v?.addedToDirectoryDate.map { formatter.string(from: $0) } ?? ""
             case .lastOpened:
                 if let date = NSMetadataItem(url: url)?.value(forAttribute: "kMDItemLastUsedDate") as? Date {
-                    return Self.dateFormatter.string(from: date)
+                    return formatter.string(from: date)
                 }
                 return ""
             case .appCategory:
@@ -1478,8 +1556,9 @@ struct ColumnTableView: NSViewRepresentable {
         }
 
         private func resumeRowsAfterRename() {
-            if deferredRowsUpdate { applyFilter() }
-            finishReloadCompletions()
+            // Même sans rendu différé, un filtre peut encore être en vol.
+            // Ses rappels sont consommés uniquement après publication des lignes.
+            applyFilter()
         }
 
         // Return → commit, Escape → annule

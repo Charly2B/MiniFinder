@@ -16,9 +16,9 @@ Aussi sur YouTube : https://youtu.be/oE87mwVZvPg et sur Instagram : https://www.
 - **Navigation en colonnes** : titre et filtre par colonne, chemin cliquable, nombre d'éléments, sélection et espace libre.
 - **Barre latérale réordonnable** : raccourcis, favoris, disques, NAS. En haut : apps favorites et recherche dans tout le Mac (Spotlight).
 - **Aperçu** du fichier sélectionné. Pour un film ou un épisode : affiche, résumé, note, genres et distribution (base TMDB, clé personnelle à saisir).
-- **Fiche des séries et des films** sous la liste de leurs fichiers, dans la même colonne : la liste prend sa hauteur, la fiche se réduit, et la liste ne défile qu'en dernier recours.
+- **Fiche des séries et des films** dans la colonne même : fichiers en haut, fiche posée en bas. La fiche se réduit si la liste s'allonge, la liste ne défile qu'en dernier recours. Un clic sur un épisode le sélectionne sans ouvrir de colonne en plus (double-clic = lecture). Série ou film reconnu d'après le contenu du dossier, pas son nom.
 - **Saisons** dépliées dans la colonne de la série (clic sur « Saison 01 »), et bouton **Ranger par saison** quand des épisodes de plusieurs saisons sont en vrac : dossiers « Saison XX » créés, épisodes et sous-titres déplacés, ⌘Z annule.
-- **Colonnes stables** : la largeur est calculée à l'ouverture puis reste fixe ; la fenêtre ne s'agrandit que vers la droite, et la colonne ouverte ne glisse plus.
+- **Colonnes stables** : chaque panneau prend la largeur de son contenu ; seul le bord droit de la fenêtre bouge (il s'écarte quand une colonne s'ouvre, se resserre au retour en arrière), la colonne ouverte ne glisse plus et aucun vide ne reste.
 - **Copie par glisser** d'un panneau à l'autre : progression, vitesse, temps restant, Pause / Reprendre / Stop, file d'attente. Le Mac ne se met pas en veille pendant la copie.
 - **Conflits de noms** : Remplacer, Ignorer ou Garder les 2, avec tailles et dates, et « appliquer à tous les conflits ».
 - **⌘Z** annule déplacement, copie, renommage et mise à la corbeille, même après relance de l'app (historique de 20 opérations sur 24 h).

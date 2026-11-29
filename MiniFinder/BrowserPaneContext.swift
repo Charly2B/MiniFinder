@@ -24,6 +24,11 @@ final class BrowserPaneState: ObservableObject {
     private var searchSubscription: AnyCancellable?
 
     var effectiveMode: BrowserMode { search.isActive ? .filesystem : mode }
+    /// Faux en mode NAS tant qu'aucun partage n'est ouvert (rien à afficher à côté de la liste).
+    var showsFiles: Bool {
+        if case .nasShares = effectiveMode, nasRootURL == nil { return false }
+        return true
+    }
 
     init(namespace: String, defaults: UserDefaults = .standard,
          rootURL: URL = FileManager.default.homeDirectoryForCurrentUser.normalized,
@@ -44,13 +49,21 @@ final class BrowserPaneState: ObservableObject {
         }
         sort = SortStore(namespace: namespace, defaults: defaults)
         searchSubscription = search.$query.map { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            .removeDuplicates().dropFirst().sink { [weak self] _ in self?.resetContentWidth() }
+            .removeDuplicates().dropFirst().sink { [weak self] active in self?.resetContentWidth(searchActive: active) }
     }
 
-    func resetContentWidth() {
+    /// `searchActive` : valeur à venir (le publieur de la recherche émet avant le changement).
+    func resetContentWidth(searchActive: Bool? = nil) {
         widthGeneration = UUID()
         widthSource = nil
-        contentWidth = 288
+        contentWidth = idleContentWidth(searchActive: searchActive ?? search.isActive)
+    }
+
+    /// Largeur réservée sans colonne mesurée. Mode NAS sans partage ouvert : aucune
+    /// (le panneau s'arrête à la liste des partages, pas de colonne vide à côté).
+    private func idleContentWidth(searchActive: Bool) -> CGFloat {
+        if !searchActive, case .nasShares = mode, nasRootURL == nil { return 0 }
+        return 288
     }
 
     func reportContentWidth(_ width: CGFloat?, source: UUID, generation: UUID) {
@@ -62,7 +75,7 @@ final class BrowserPaneState: ObservableObject {
             if abs(contentWidth - rounded) >= 1 { contentWidth = rounded }
         } else if widthSource == source {
             widthSource = nil
-            contentWidth = 288
+            contentWidth = idleContentWidth(searchActive: search.isActive)
         }
     }
 }
@@ -180,14 +193,22 @@ struct BrowserPaneLayout {
     let sidebarIconSize: Double
     let leftMode: BrowserMode
     let rightMode: BrowserMode
+    /// Faux en mode NAS tant qu'aucun partage n'est ouvert : rien n'est réservé à côté
+    /// de la liste des partages (plus de colonne vide « Sélectionne un partage »).
+    var leftShowsFiles = true
+    var rightShowsFiles = true
 
     static func sidebarWidth(iconSize: Double) -> CGFloat {
         260 + (CGFloat(iconSize) - 22) * 5
     }
 
-    func minimumWidth(for mode: BrowserMode) -> CGFloat {
-        chromeWidth(for: mode) + Self.minimumColumnWidth + 2 * Self.spacing
+    func minimumWidth(for mode: BrowserMode, showsFiles: Bool = true) -> CGFloat {
+        if !showsFiles, case .nasShares = mode { return chromeWidth(for: mode) + Self.spacing }
+        return chromeWidth(for: mode) + Self.minimumColumnWidth + 2 * Self.spacing
     }
+
+    var leftMinimumWidth: CGFloat { minimumWidth(for: leftMode, showsFiles: leftShowsFiles) }
+    var rightMinimumWidth: CGFloat { minimumWidth(for: rightMode, showsFiles: rightShowsFiles) }
 
     func chromeWidth(for mode: BrowserMode) -> CGFloat {
         let sidebar = Self.sidebarWidth(iconSize: sidebarIconSize) + Self.spacing
@@ -197,17 +218,24 @@ struct BrowserPaneLayout {
         return sidebar
     }
 
-    func desiredWidth(contentWidth: CGFloat, mode: BrowserMode) -> CGFloat {
-        max(minimumWidth(for: mode), chromeWidth(for: mode) + contentWidth)
+    func desiredWidth(contentWidth: CGFloat, mode: BrowserMode, showsFiles: Bool = true) -> CGFloat {
+        max(minimumWidth(for: mode, showsFiles: showsFiles), chromeWidth(for: mode) + contentWidth)
+    }
+
+    var leftDesiredWidth: (CGFloat) -> CGFloat {
+        { desiredWidth(contentWidth: $0, mode: leftMode, showsFiles: leftShowsFiles) }
+    }
+    var rightDesiredWidth: (CGFloat) -> CGFloat {
+        { desiredWidth(contentWidth: $0, mode: rightMode, showsFiles: rightShowsFiles) }
     }
 
     func desiredWindowWidth(leftContent: CGFloat, rightContent: CGFloat) -> CGFloat {
-        max(minimumWindowWidth, desiredWidth(contentWidth: leftContent, mode: leftMode)
-            + desiredWidth(contentWidth: rightContent, mode: rightMode) + Self.separatorWidth)
+        max(minimumWindowWidth, leftDesiredWidth(leftContent) + rightDesiredWidth(rightContent)
+            + Self.separatorWidth)
     }
 
     var minimumWindowWidth: CGFloat {
-        max(1280, minimumWidth(for: leftMode) + minimumWidth(for: rightMode) + Self.separatorWidth)
+        max(1280, leftMinimumWidth + rightMinimumWidth + Self.separatorWidth)
     }
 
     func widths(in totalWidth: CGFloat, fraction: CGFloat) -> (left: CGFloat, right: CGFloat) {
@@ -224,8 +252,8 @@ struct BrowserPaneLayout {
         if let manualFraction { return widths(in: totalWidth, fraction: manualFraction) }
         let available = max(0, totalWidth - Self.separatorWidth)
         let minimums = fittingMinimums(available: available)
-        let leftNeed = desiredWidth(contentWidth: leftContent, mode: leftMode)
-        let rightNeed = desiredWidth(contentWidth: rightContent, mode: rightMode)
+        let leftNeed = leftDesiredWidth(leftContent)
+        let rightNeed = rightDesiredWidth(rightContent)
         if leftNeed + rightNeed <= available {
             let left = min(max(available * 0.5, leftNeed), available - rightNeed)
             return (left, available - left)
@@ -239,8 +267,8 @@ struct BrowserPaneLayout {
     }
 
     private func fittingMinimums(available: CGFloat) -> (left: CGFloat, right: CGFloat) {
-        let left = minimumWidth(for: leftMode)
-        let right = minimumWidth(for: rightMode)
+        let left = leftMinimumWidth
+        let right = rightMinimumWidth
         guard left + right > available else { return (left, right) }
         // Un écran plus petit que les minima ne doit pas créer du contenu hors fenêtre.
         let ratio = available / (left + right)
@@ -254,8 +282,8 @@ struct BrowserWindowSizingView: NSViewRepresentable {
     let minimumWidth: CGFloat
     var desiredWidth: CGFloat? = nil
     var suspendsSizing = false
-    /// Navigation : la fenêtre ne fait que s'agrandir vers la droite (bord gauche fixe,
-    /// jamais de rétrécissement), pour que rien de déjà ouvert ne bouge à l'écran.
+    /// Navigation : seul le bord droit de la fenêtre bouge (il suit le contenu, dans les
+    /// deux sens) ; le bord gauche reste fixe pour que rien de déjà ouvert ne glisse.
     var growsRightOnly = false
 
     func makeNSView(context: Context) -> SizingView {
@@ -333,7 +361,8 @@ struct BrowserWindowSizingView: NSViewRepresentable {
                 let visible = (window.screen ?? NSScreen.main)?.visibleFrame
                 let frame = self.growsRightOnly
                     ? Self.rightwardFrame(current: window.frame, chromeWidth: chrome,
-                        desiredContentWidth: self.desiredWidth, visibleFrame: visible)
+                        minimumContentWidth: self.minimumWidth, desiredContentWidth: self.desiredWidth,
+                        visibleFrame: visible)
                     : Self.targetFrame(current: window.frame, chromeWidth: chrome,
                         minimumContentWidth: self.minimumWidth, desiredContentWidth: self.desiredWidth,
                         visibleFrame: visible, adjustsOrigin: window.screen?.visibleFrame.intersects(window.frame) == true)
@@ -342,15 +371,14 @@ struct BrowserWindowSizingView: NSViewRepresentable {
             }
         }
 
-        /// Agrandit vers la droite jusqu'au bord de l'écran ; ne rétrécit pas, ne décale pas.
-        static func rightwardFrame(current: NSRect, chromeWidth: CGFloat, desiredContentWidth: CGFloat?,
-                                   visibleFrame: NSRect?) -> NSRect {
-            guard let desired = desiredContentWidth.map({ ceil($0 + chromeWidth) }), desired > current.width else {
-                return current
-            }
+        /// Bord gauche fixe : la largeur suit le contenu (agrandit jusqu'au bord droit de
+        /// l'écran, resserre jusqu'au minimum) sans jamais décaler la fenêtre.
+        static func rightwardFrame(current: NSRect, chromeWidth: CGFloat, minimumContentWidth: CGFloat,
+                                   desiredContentWidth: CGFloat?, visibleFrame: NSRect?) -> NSRect {
+            guard let desired = desiredContentWidth.map({ ceil($0 + chromeWidth) }) else { return current }
             let room = visibleFrame.map { max(current.width, $0.maxX - current.minX) } ?? desired
             var result = current
-            result.size.width = min(desired, room)
+            result.size.width = min(max(desired, minimumContentWidth + chromeWidth), room)
             return result
         }
 

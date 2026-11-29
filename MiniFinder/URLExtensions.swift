@@ -483,6 +483,26 @@ nonisolated enum SeasonFolders {
         MediaRenamer.episodeTag(fromFileName: fileName).flatMap { Int($0.dropFirst().prefix(2)) }
     }
 
+    /// Dossier d'une série ou d'un film (fiche + saisons dépliables), d'après son contenu
+    /// direct et non son nom : dossiers de saison, épisodes « S01E02 » en vrac, ou un film
+    /// (1 ou 2 vidéos sans numéro d'épisode). Un conteneur (« Series-2021 », « Films-4K »)
+    /// n'en est pas un : ses sous-dossiers doivent s'ouvrir en colonne.
+    static func isMediaFolder(_ folder: URL) -> Bool {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return false }
+        var videos = 0
+        var episodes = 0
+        for entry in entries {
+            if (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                if seasonNumber(folderName: entry.lastPathComponent) != nil { return true }
+            } else if entry.isVideoFile {
+                videos += 1
+                if seasonNumber(fileName: entry.lastPathComponent) != nil { episodes += 1 }
+            }
+        }
+        return episodes > 0 || (1...2).contains(videos)
+    }
+
     static func folderName(season: Int) -> String {
         String(format: "Saison %02d", season)
     }

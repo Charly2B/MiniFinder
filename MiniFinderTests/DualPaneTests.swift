@@ -255,7 +255,9 @@ final class DualPaneTests: XCTestCase {
             XCTAssertEqual(leftFrame.minY, rightFrame.minY, accuracy: 1)
             XCTAssertEqual(leftFrame.maxY, rightFrame.maxY, accuracy: 1)
             XCTAssertLessThan(frames[0].maxX, leftFrame.minX)
-            XCTAssertGreaterThan(frames[1].minX, fixture.hosting.bounds.midX)
+            // Chaque panneau prend la largeur de son contenu (plus de partage 50/50) :
+            // le panneau droit commence juste après la liste du panneau gauche.
+            XCTAssertGreaterThan(frames[1].minX, leftFrame.maxX)
             XCTAssertLessThan(frames[1].maxX, rightFrame.minX)
         }
         // Image de la vue de test, sans capture de l'écran de l'utilisateur.
@@ -363,7 +365,8 @@ final class DualPaneTests: XCTestCase {
         XCTAssertEqual(state.contentWidth, 800)
         state.mode = .nasShares(hostDisplayName: "Test", host: "test.invalid")
         state.reportContentWidth(2000, source: oldSource, generation: oldGeneration)
-        XCTAssertEqual(state.contentWidth, 288)
+        // NAS sans partage ouvert : rien n'est réservé à côté de la liste des partages.
+        XCTAssertEqual(state.contentWidth, 0)
         state.reportContentWidth(1200, source: source, generation: state.widthGeneration)
         state.search.query = "recherche"
         XCTAssertEqual(state.contentWidth, 288)
@@ -372,7 +375,7 @@ final class DualPaneTests: XCTestCase {
         XCTAssertEqual(state.effectiveMode, state.mode)
         state.reportContentWidth(900, source: source, generation: state.widthGeneration)
         state.reportContentWidth(nil, source: source, generation: state.widthGeneration)
-        XCTAssertEqual(state.contentWidth, 288)
+        XCTAssertEqual(state.contentWidth, 0)
     }
 
     @MainActor
@@ -412,6 +415,24 @@ final class DualPaneTests: XCTestCase {
         XCTAssertEqual(capped.width, 1600)
         XCTAssertEqual(capped.minX, 100)
         XCTAssertEqual(capped.height, original.height)
+    }
+
+    /// Navigation : le bord gauche reste fixe ; la largeur suit le contenu dans les deux sens.
+    func testRightwardFrameKeepsLeftEdgeAndFollowsContentBothWays() {
+        let screen = NSRect(x: 0, y: 0, width: 2000, height: 1000)
+        let current = NSRect(x: 300, y: 50, width: 1400, height: 800)
+        let grown = BrowserWindowSizingView.SizingView.rightwardFrame(current: current, chromeWidth: 0,
+            minimumContentWidth: 1280, desiredContentWidth: 1600, visibleFrame: screen)
+        XCTAssertEqual(grown.minX, 300)
+        XCTAssertEqual(grown.width, 1600)
+        let capped = BrowserWindowSizingView.SizingView.rightwardFrame(current: current, chromeWidth: 0,
+            minimumContentWidth: 1280, desiredContentWidth: 2500, visibleFrame: screen)
+        XCTAssertEqual(capped.minX, 300)
+        XCTAssertEqual(capped.maxX, 2000)
+        let shrunk = BrowserWindowSizingView.SizingView.rightwardFrame(current: current, chromeWidth: 0,
+            minimumContentWidth: 1280, desiredContentWidth: 900, visibleFrame: screen)
+        XCTAssertEqual(shrunk.minX, 300)
+        XCTAssertEqual(shrunk.width, 1280)
     }
 
     @MainActor
@@ -1093,4 +1114,222 @@ final class DualPaneTests: XCTestCase {
         XCTAssertEqual(other.window.frame.width, otherWidth)
     }
 
+}
+
+// MARK: - Scénarios réels de colonnes (bibliothèque de séries / films)
+
+/// Rejoue la navigation de l'utilisateur dans une vraie fenêtre (hors écran) :
+/// chaque colonne doit s'ouvrir, être visible, et ne laisser aucun vide.
+@MainActor
+final class ColumnScenarioTests: XCTestCase {
+    private struct Library {
+        let container: URL, seasons: URL, season1: URL, episode: URL, loose: URL, film: URL
+    }
+
+    private func makeLibrary(in fixture: DualPaneFixture, root: URL? = nil) throws -> Library {
+        let container = (root ?? fixture.source).appendingPathComponent("Series-2021")
+        let seasons = container.appendingPathComponent("Batwoman")
+        let season1 = seasons.appendingPathComponent("Saison 01")
+        let loose = container.appendingPathComponent("Below The Surface")
+        let film = container.appendingPathComponent("Le Film (2020)")
+        for folder in [season1, seasons.appendingPathComponent("Saison 02"), loose, film] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let episode = season1.appendingPathComponent("Batwoman.S01E14.mkv")
+        let files = [episode, season1.appendingPathComponent("Batwoman.S01E15.mkv"),
+                     loose.appendingPathComponent("Below.S01E01.mkv"), loose.appendingPathComponent("Below.S01E02.mkv"),
+                     film.appendingPathComponent("Le.Film.2020.mkv")]
+        for file in files { try Data().write(to: file) }
+        return Library(container: container, seasons: seasons, season1: season1, episode: episode, loose: loose, film: film)
+    }
+
+    private func coordinator(_ fixture: DualPaneFixture, _ folder: URL) -> ColumnTableView.Coordinator? {
+        fixture.coordinators.first { $0.directory.standardizedFileURL.path == folder.standardizedFileURL.path }
+    }
+
+    /// Visible = ni masquée ni transparente, et dans la fenêtre.
+    private func isShown(_ coordinator: ColumnTableView.Coordinator?, in fixture: DualPaneFixture) -> Bool {
+        guard let table = coordinator?.tableView, table.window != nil else { return false }
+        var view: NSView? = table
+        while let current = view {
+            if current.isHidden || current.alphaValue < 0.05 || (current.layer?.opacity ?? 1) < 0.05 { return false }
+            view = current.superview
+        }
+        let frame = fixture.hosting.convert(table.visibleRect, from: table)
+        return frame.width > 50 && fixture.hosting.bounds.intersects(frame)
+    }
+
+    /// Aucun vide : la fenêtre a exactement la largeur demandée par les deux panneaux.
+    private func expectedWindowWidth(_ fixture: DualPaneFixture) -> CGFloat {
+        let layout = BrowserPaneLayout(sidebarIconSize: 22, leftMode: fixture.left.effectiveMode,
+                                       rightMode: fixture.right.effectiveMode,
+                                       leftShowsFiles: fixture.left.showsFiles, rightShowsFiles: fixture.right.showsFiles)
+        return max(layout.minimumWindowWidth, layout.leftDesiredWidth(fixture.left.contentWidth)
+                   + BrowserPaneLayout.separatorWidth + layout.rightDesiredWidth(fixture.right.contentWidth))
+    }
+
+    private func settle(_ fixture: DualPaneFixture) async {
+        // Attente du passage en mode navigation (0,9 s) puis des mesures.
+        try? await Task.sleep(for: .milliseconds(1100))
+        await fixture.waitUntil { abs(fixture.hosting.bounds.width - self.expectedWindowWidth(fixture)) < 2 }
+    }
+
+    func testEveryColumnOpensIsVisibleAndLeavesNoGap() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let library = try makeLibrary(in: fixture)
+        await fixture.waitUntil { self.coordinator(fixture, fixture.source) != nil }
+        await settle(fixture)
+
+        // 1. Conteneur « Series-2021 » : colonne normale, ses séries s'ouvrent en colonne.
+        try XCTUnwrap(coordinator(fixture, fixture.source)).onOpen(library.container)
+        await fixture.waitUntil { self.isShown(self.coordinator(fixture, library.container), in: fixture) }
+        let container = try XCTUnwrap(coordinator(fixture, library.container), "Series-2021 ne s'ouvre pas")
+        XCTAssertTrue(isShown(container, in: fixture), "Series-2021 invisible")
+        XCTAssertFalse(container.isExpandable(library.seasons), "Une série du conteneur se déplie au lieu de s'ouvrir")
+        XCTAssertFalse(container.expandsSubfolders, "Series-2021 traité comme une série (fausse fiche)")
+        await settle(fixture)
+        XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2, "Vide après Series-2021")
+
+        // 2. Série rangée en saisons : colonne visible, « Saison 01 » se déplie.
+        container.onOpen(library.seasons)
+        await fixture.waitUntil { self.isShown(self.coordinator(fixture, library.seasons), in: fixture) }
+        let series = try XCTUnwrap(coordinator(fixture, library.seasons), "Batwoman ne s'ouvre pas")
+        XCTAssertTrue(isShown(series, in: fixture), "Batwoman invisible")
+        XCTAssertTrue(series.isExpandable(library.season1), "Saison 01 ne se déplie pas")
+        XCTAssertTrue(series.expandsSubfolders, "Batwoman sans fiche")
+        await settle(fixture)
+        XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2, "Vide après Batwoman")
+
+        // 3. Dépliage : épisodes dans la même colonne, pas de colonne « Saison 01 ».
+        series.toggleExpansion(of: library.season1)
+        await fixture.waitUntil { series.items.contains { $0.lastPathComponent == library.episode.lastPathComponent } }
+        XCTAssertTrue(series.items.contains { $0.lastPathComponent == library.episode.lastPathComponent },
+                      "Épisodes absents : \(series.items.map(\.lastPathComponent)) déplie=\(series.expandsSubfolders)")
+        XCTAssertNil(coordinator(fixture, library.season1), "Une colonne Saison 01 s'est ouverte")
+
+        // 4. Épisode : la fiche est déjà sous la liste, aucune colonne ne s'ouvre et rien ne bouge.
+        let seriesX = fixture.hosting.convert(try XCTUnwrap(series.tableView).bounds, from: series.tableView).minX
+        let before = fixture.left.contentWidth
+        let windowBefore = fixture.hosting.bounds.width
+        series.onOpen(series.items.first { $0.lastPathComponent == library.episode.lastPathComponent }!)
+        await settle(fixture)
+        XCTAssertEqual(fixture.left.contentWidth, before, accuracy: 1, "Une colonne s'est ouverte pour l'épisode")
+        XCTAssertEqual(fixture.hosting.bounds.width, windowBefore, accuracy: 1, "La fenêtre a changé au clic sur l'épisode")
+        let seriesXAfter = fixture.hosting.convert(try XCTUnwrap(series.tableView).bounds, from: series.tableView).minX
+        XCTAssertEqual(seriesXAfter, seriesX, accuracy: 1, "La colonne de la série a glissé")
+
+        // 6. Série aux épisodes en vrac puis film : chaque colonne s'ouvre et se voit.
+        for folder in [library.loose, library.film] {
+            try XCTUnwrap(coordinator(fixture, library.container)).onOpen(folder)
+            await fixture.waitUntil { self.isShown(self.coordinator(fixture, folder), in: fixture) }
+            XCTAssertTrue(isShown(coordinator(fixture, folder), in: fixture), "\(folder.lastPathComponent) ne s'ouvre pas")
+            await settle(fixture)
+            XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2,
+                           "Vide après \(folder.lastPathComponent)")
+        }
+    }
+
+    private func paneWidths(_ fixture: DualPaneFixture) -> (left: CGFloat, right: CGFloat)? {
+        func sidebars(in view: NSView) -> [SidebarDropReceiver.DropView] {
+            let own = (view as? SidebarDropReceiver.DropView).map { [$0] } ?? []
+            return own + view.subviews.flatMap { sidebars(in: $0) }
+        }
+        let frames = sidebars(in: fixture.hosting).map { fixture.hosting.convert($0.bounds, from: $0) }
+            .sorted { $0.minX < $1.minX }
+        guard frames.count == 2 else { return nil }
+        let left = frames[1].minX - BrowserPaneLayout.spacing - BrowserPaneLayout.separatorWidth
+        return (left, fixture.hosting.bounds.width - BrowserPaneLayout.separatorWidth - left)
+    }
+
+    /// Panneau droit, retours / avances, repli, dossier vide, changement rapide et de racine.
+    func testRightPaneBackForwardCollapseEmptyFolderAndRootChange() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let library = try makeLibrary(in: fixture, root: fixture.destination)
+        let empty = library.container.appendingPathComponent("Dossier vide")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        await fixture.waitUntil { self.coordinator(fixture, fixture.destination) != nil }
+        await settle(fixture)
+        let leftWidthAtStart = try XCTUnwrap(paneWidths(fixture)).left
+
+        func open(_ folder: URL, from parent: URL) async throws {
+            try XCTUnwrap(coordinator(fixture, parent), "\(parent.lastPathComponent) absent").onOpen(folder)
+            await fixture.waitUntil { self.isShown(self.coordinator(fixture, folder), in: fixture) }
+            XCTAssertTrue(isShown(coordinator(fixture, folder), in: fixture), "\(folder.lastPathComponent) ne s'ouvre pas")
+            await settle(fixture)
+            XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2,
+                           "Vide après \(folder.lastPathComponent)")
+            // Le panneau gauche ne doit jamais bouger quand on navigue à droite.
+            XCTAssertEqual(try XCTUnwrap(paneWidths(fixture)).left, leftWidthAtStart, accuracy: 1,
+                           "Le panneau gauche a bougé (\(folder.lastPathComponent))")
+        }
+
+        try await open(library.container, from: fixture.destination)
+        try await open(library.seasons, from: library.container)
+        // Changement rapide de série : l'ancienne colonne disparaît, la nouvelle s'affiche.
+        try await open(library.loose, from: library.container)
+        XCTAssertNil(coordinator(fixture, library.seasons), "L'ancienne série reste affichée")
+        try await open(library.seasons, from: library.container)
+
+        // Dépliage puis repli.
+        let series = try XCTUnwrap(coordinator(fixture, library.seasons))
+        series.toggleExpansion(of: library.season1)
+        await fixture.waitUntil { series.items.count == 4 }
+        XCTAssertEqual(series.items.count, 4, "Dépliage : \(series.items.map(\.lastPathComponent))")
+        series.toggleExpansion(of: library.season1)
+        await fixture.waitUntil { series.items.count == 2 }
+        XCTAssertEqual(series.items.count, 2, "Repli : \(series.items.map(\.lastPathComponent))")
+
+        // Retour puis avance.
+        fixture.post(.navigateBack, to: fixture.right)
+        await fixture.waitUntil { self.coordinator(fixture, library.seasons) == nil }
+        XCTAssertNil(coordinator(fixture, library.seasons), "Retour sans effet")
+        await settle(fixture)
+        XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2, "Vide après retour")
+        fixture.post(.navigateForward, to: fixture.right)
+        await fixture.waitUntil { self.isShown(self.coordinator(fixture, library.seasons), in: fixture) }
+        XCTAssertTrue(isShown(coordinator(fixture, library.seasons), in: fixture), "Avance : la série ne réapparaît pas")
+        await settle(fixture)
+        XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2, "Vide après avance")
+
+        // Dossier vide.
+        try await open(empty, from: library.container)
+
+        // Nouveau dossier racine (barre latérale) : colonne visible, pas de vide.
+        fixture.right.rootURL = fixture.requested
+        await fixture.waitUntil { self.isShown(self.coordinator(fixture, fixture.requested), in: fixture) }
+        XCTAssertTrue(isShown(coordinator(fixture, fixture.requested), in: fixture), "Nouvelle racine invisible")
+        await settle(fixture)
+        XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2, "Vide après changement de racine")
+    }
+
+    /// Mode NAS : sans partage, rien à côté de la liste ; partage ouvert, colonnes visibles.
+    func testNASShareListThenShareColumnsLeaveNoGap() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let library = try makeLibrary(in: fixture, root: fixture.destination)
+        await fixture.waitUntil { self.coordinator(fixture, fixture.destination) != nil }
+        fixture.right.mode = .nasShares(hostDisplayName: "Serveur de test", host: "test.invalid")
+        await settle(fixture)
+        XCTAssertEqual(fixture.right.contentWidth, 0, "Colonne réservée sans partage ouvert")
+        XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2, "Vide sans partage")
+
+        fixture.right.nasRootURL = fixture.destination
+        await fixture.waitUntil { self.isShown(self.coordinator(fixture, fixture.destination), in: fixture) }
+        XCTAssertTrue(isShown(coordinator(fixture, fixture.destination), in: fixture), "Le partage ne s'ouvre pas")
+        await settle(fixture)
+        XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2, "Vide partage ouvert")
+
+        try XCTUnwrap(coordinator(fixture, fixture.destination)).onOpen(library.container)
+        await fixture.waitUntil { self.isShown(self.coordinator(fixture, library.container), in: fixture) }
+        XCTAssertTrue(isShown(coordinator(fixture, library.container), in: fixture), "Dossier du partage invisible")
+        await settle(fixture)
+        XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2, "Vide dans le partage")
+
+        fixture.right.nasRootURL = nil
+        await settle(fixture)
+        XCTAssertEqual(fixture.right.contentWidth, 0)
+        XCTAssertEqual(fixture.hosting.bounds.width, expectedWindowWidth(fixture), accuracy: 2, "Vide au retour à la liste")
+    }
 }

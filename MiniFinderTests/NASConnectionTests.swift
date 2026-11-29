@@ -276,8 +276,14 @@ final class NASConnectionTests: XCTestCase {
                        ["view", "-f", "-N", "//alice:fixture@[fe80::1%25en0]"])
         XCTAssertEqual(NASSession.smbutilArguments(host: "2001:db8::37", user: "alice", password: "fixture")?.last,
                        "//alice:fixture@[2001:db8::37]")
-        XCTAssertEqual(NASSession.smbutilArguments(host: "nas.local", user: "alice@example.test", password: "p@ss:word")?.last,
-                       "//alice%40example.test:p%40ss:word@nas.local")
+        let arguments = NASSession.smbutilArguments(host: "nas.local", user: "alice@example.test", password: "p@ss:word")
+        XCTAssertEqual(arguments.map { Array($0.prefix(3)) }, ["view", "-f", "-N"])
+        // Foundation peut encoder « : » en %3A ; SMB doit retrouver le même secret.
+        let components = arguments?.last.flatMap { URLComponents(string: "smb:" + $0) }
+        XCTAssertEqual(components?.percentEncodedUser, "alice%40example.test")
+        XCTAssertEqual(components?.user, "alice@example.test")
+        XCTAssertEqual(components?.password, "p@ss:word")
+        XCTAssertEqual(components?.host, "nas.local")
     }
 
     func testMountLookupWithoutAccountRejectsAmbiguousSessions() throws {

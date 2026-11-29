@@ -15,6 +15,8 @@
 		6F80B0013AB0000000000001 /* DualPaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F80B0023AB0000000000001 /* DualPaneTests.swift */; };
 		6F80B0033AB0000000000001 /* NASPasswordTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F80B0043AB0000000000001 /* NASPasswordTests.swift */; };
 		6F80C0013AC0000000000001 /* ContextMenuOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F80C0023AC0000000000001 /* ContextMenuOrderTests.swift */; };
+		6F80D0013AD0000000000001 /* NASPreviewPerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F80D0023AD0000000000001 /* NASPreviewPerformanceTests.swift */; };
+		6F80D0033AD0000000000001 /* LargeDirectoryPerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F80D0043AD0000000000001 /* LargeDirectoryPerformanceTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -46,6 +48,8 @@
 		6F80B0023AB0000000000001 /* DualPaneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DualPaneTests.swift; sourceTree = "<group>"; };
 		6F80B0043AB0000000000001 /* NASPasswordTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NASPasswordTests.swift; sourceTree = "<group>"; };
 		6F80C0023AC0000000000001 /* ContextMenuOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextMenuOrderTests.swift; sourceTree = "<group>"; };
+		6F80D0023AD0000000000001 /* NASPreviewPerformanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NASPreviewPerformanceTests.swift; sourceTree = "<group>"; };
+		6F80D0043AD0000000000001 /* LargeDirectoryPerformanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LargeDirectoryPerformanceTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -87,6 +91,8 @@
 				3D10A0022F4A000000000001 /* MiniFinderTests.swift */,
 				6F80B0043AB0000000000001 /* NASPasswordTests.swift */,
 				6F80C0023AC0000000000001 /* ContextMenuOrderTests.swift */,
+				6F80D0043AD0000000000001 /* LargeDirectoryPerformanceTests.swift */,
+				6F80D0023AD0000000000001 /* NASPreviewPerformanceTests.swift */,
 				6F80B0023AB0000000000001 /* DualPaneTests.swift */,
 				6F80A0043AA0000000000001 /* NASDiscoveryTests.swift */,
 				6F80A0063AA0000000000001 /* SeasonFoldersTests.swift */,
@@ -271,6 +277,8 @@
 				3D10A0012F4A000000000001 /* MiniFinderTests.swift in Sources */,
 				6F80B0033AB0000000000001 /* NASPasswordTests.swift in Sources */,
 				6F80C0013AC0000000000001 /* ContextMenuOrderTests.swift in Sources */,
+				6F80D0033AD0000000000001 /* LargeDirectoryPerformanceTests.swift in Sources */,
+				6F80D0013AD0000000000001 /* NASPreviewPerformanceTests.swift in Sources */,
 				6F80B0013AB0000000000001 /* DualPaneTests.swift in Sources */,
 				6F80A0033AA0000000000001 /* NASDiscoveryTests.swift in Sources */,
 				6F80A0053AA0000000000001 /* SeasonFoldersTests.swift in Sources */,

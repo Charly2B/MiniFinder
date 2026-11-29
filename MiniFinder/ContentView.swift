@@ -14,20 +14,20 @@ struct ContentView: View {
     @StateObject private var left: BrowserPaneState
     @StateObject private var right: BrowserPaneState
     @State private var activePaneID: String
-    /// Largeur du panneau gauche une fois figée (calcul automatique ou glisser la séparation).
-    /// En navigation, seul le panneau qui manque de place s'élargit : l'autre ne bouge pas.
+    /// Largeur du panneau gauche : celle de son contenu, ou celle choisie en glissant la
+    /// séparation (jusqu'au prochain changement de contenu à gauche).
     @State private var frozenLeft: CGFloat = 0
     /// Calcul automatique de la largeur (fenêtre + séparation selon le contenu) : actif à
     /// l'ouverture (lancement, nouveau dossier racine, mode, partage NAS), puis figé dès que
     /// le contenu ne bouge plus. Pendant la navigation dans les colonnes, rien ne bouge.
     @State private var autoSizing = true
     @State private var freezeTask: Task<Void, Never>?
-    @State private var areaWidth: CGFloat = 0
     @State private var dragOrigin: CGFloat?
     @AppStorage("sidebar.iconSize") private var sidebarIconSize: Double = 22
 
     private var layout: BrowserPaneLayout {
-        BrowserPaneLayout(sidebarIconSize: sidebarIconSize, leftMode: left.effectiveMode, rightMode: right.effectiveMode)
+        BrowserPaneLayout(sidebarIconSize: sidebarIconSize, leftMode: left.effectiveMode, rightMode: right.effectiveMode,
+                          leftShowsFiles: left.showsFiles, rightShowsFiles: right.showsFiles)
     }
 
     init(left: BrowserPaneState = BrowserPaneState(namespace: "left"),
@@ -41,11 +41,10 @@ struct ContentView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let widths = autoSizing
-                ? layout.allocatedWidths(in: geometry.size.width,
-                                         leftContent: left.contentWidth, rightContent: right.contentWidth)
-                : layout.widths(in: geometry.size.width,
-                                fraction: frozenLeft / max(1, geometry.size.width - BrowserPaneLayout.separatorWidth))
+            // Chaque panneau à la largeur de son contenu (le droit prend le reste) : revenir en
+            // arrière resserre le panneau concerné, des deux côtés, sans vide laissé.
+            let widths = layout.widths(in: geometry.size.width,
+                fraction: (frozenLeft > 0 ? frozenLeft : leftNeed) / max(1, geometry.size.width - BrowserPaneLayout.separatorWidth))
             let available = widths.left + widths.right
             let leftWidth = widths.left
             HStack(spacing: 0) {
@@ -68,8 +67,6 @@ struct ContentView: View {
                     .environment(\.browserPane, context(for: right))
                     .frame(width: widths.right)
             }
-            .onAppear { areaWidth = geometry.size.width }
-            .onChange(of: geometry.size.width) { _, width in areaWidth = width }
         }
         .background { ThemeSurfaceBackground(theme: theme, key: .col0) }
         .frame(minHeight: 300)
@@ -82,9 +79,13 @@ struct ContentView: View {
                 : frozenDesiredWidth,
             suspendsSizing: dragOrigin != nil,
             growsRightOnly: !autoSizing))
-        .onAppear { scheduleFreeze() }
+        .onAppear {
+            frozenLeft = leftNeed
+            scheduleFreeze()
+        }
         .onChange(of: left.contentWidth) { _, _ in
-            if autoSizing { scheduleFreeze() } else { widenFrozenLeftIfNeeded() }
+            frozenLeft = leftNeed
+            if autoSizing { scheduleFreeze() }
         }
         .onChange(of: right.contentWidth) { _, _ in if autoSizing { scheduleFreeze() } }
         .onChange(of: left.widthGeneration) { _, _ in restartAutoSizing() }
@@ -138,26 +139,22 @@ struct ContentView: View {
         freezeTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(900))
             guard !Task.isCancelled, autoSizing else { return }
-            frozenLeft = layout.allocatedWidths(in: areaWidth,
-                leftContent: left.contentWidth, rightContent: right.contentWidth).left
             autoSizing = false
         }
     }
 
-    /// Largeur voulue une fois figée : jamais moins que l'actuelle ; chaque panneau
-    /// garde sa largeur et seul celui qui manque de place réclame le supplément.
+    /// Largeur voulue une fois figée : panneau gauche à sa largeur, panneau droit à son
+    /// besoin. Ouvrir une colonne agrandit le bord droit, revenir en arrière le resserre
+    /// (pas de vide laissé à droite) ; le bord gauche de la fenêtre ne bouge jamais.
     private var frozenDesiredWidth: CGFloat {
-        let separator = BrowserPaneLayout.separatorWidth
-        let rightNow = max(0, areaWidth - separator - frozenLeft)
-        let leftNeed = layout.desiredWidth(contentWidth: left.contentWidth, mode: left.effectiveMode)
-        let rightNeed = layout.desiredWidth(contentWidth: right.contentWidth, mode: right.effectiveMode)
-        return max(areaWidth, max(frozenLeft, leftNeed) + separator + max(rightNow, rightNeed))
+        let rightNeed = layout.rightDesiredWidth(right.contentWidth)
+        return frozenLeft + BrowserPaneLayout.separatorWidth + rightNeed
     }
 
-    /// Le panneau gauche manque de place : il s'élargit, le droit garde sa largeur (décalé à droite).
-    private func widenFrozenLeftIfNeeded() {
-        let leftNeed = layout.desiredWidth(contentWidth: left.contentWidth, mode: left.effectiveMode)
-        if leftNeed > frozenLeft { frozenLeft = leftNeed }
+    /// Besoin du panneau gauche : il suit son contenu (s'élargit ou se resserre) ; le panneau
+    /// droit garde sa largeur et se décale d'autant. Rien ne bouge dans le panneau gauche.
+    private var leftNeed: CGFloat {
+        layout.leftDesiredWidth(left.contentWidth)
     }
 
     private var activeContext: BrowserPaneContext {

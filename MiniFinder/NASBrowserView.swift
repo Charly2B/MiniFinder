@@ -30,13 +30,8 @@ struct NASBrowserView: View {
                     .environmentObject(transferProgress)
                     .id(root.path)
             } else {
-                ZStack {
-                    ThemeSurfaceBackground(theme: theme, key: .col1)
-                    Text("Sélectionne un partage")
-                        .foregroundStyle(theme.mainText.opacity(0.5))
-                }
-                .floatingCard(theme: theme)
-                .padding(14)
+                // Sans partage ouvert, rien à côté de la liste : pas de colonne vide.
+                Spacer(minLength: 0)
             }
         }
     }
