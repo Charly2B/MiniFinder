@@ -377,14 +377,25 @@ enum MediaRenamer {
 
     /// Extrait « S01E01 » du nom de fichier (formats SxxExx, S1E9, 1x05…), normalisé en S%02dE%02d.
     nonisolated static func episodeTag(fromFileName name: String) -> String? {
+        guard let match = episodeMatch(in: name),
+              let seasonRange = Range(match.range(at: 1), in: name),
+              let episodeRange = Range(match.range(at: 2), in: name),
+              let season = Int(name[seasonRange]), let episode = Int(name[episodeRange]) else { return nil }
+        return String(format: "S%02dE%02d", season, episode)
+    }
+
+    nonisolated static func episodeTitlePrefix(fromFileName name: String) -> String? {
+        guard let match = episodeMatch(in: name), let range = Range(match.range, in: name) else { return nil }
+        return String(name[..<range.lowerBound])
+    }
+
+    nonisolated private static func episodeMatch(in name: String) -> NSTextCheckingResult? {
         let patterns = [#"[Ss](\d{1,2})[ ._-]?[Ee](\d{1,2})"#, #"\b(\d{1,2})[xX](\d{1,2})\b"#]
+        let full = NSRange(name.startIndex..., in: name)
         for pattern in patterns {
-            guard let re = try? NSRegularExpression(pattern: pattern) else { continue }
-            let full = NSRange(name.startIndex..., in: name)
-            if let m = re.firstMatch(in: name, range: full), m.numberOfRanges >= 3,
-               let sR = Range(m.range(at: 1), in: name), let eR = Range(m.range(at: 2), in: name),
-               let season = Int(name[sR]), let episode = Int(name[eR]) {
-                return String(format: "S%02dE%02d", season, episode)
+            if let regex = try? NSRegularExpression(pattern: pattern),
+               let match = regex.firstMatch(in: name, range: full) {
+                return match
             }
         }
         return nil

@@ -72,6 +72,35 @@ final class MiniFinderTests: XCTestCase {
         XCTAssertFalse(hosting.hitTest(point) is SidebarDropReceiver.DropView)
     }
 
+    /// Barre de titre masquée (comme dans l'app) : la barre d'outils vide qui centre les boutons
+    /// de fenêtre ne doit pas voler les clics de la rangée des favoris placée dessous.
+    @MainActor
+    func testFavoritesUnderHiddenTitleBarReceiveMouseClicks() async throws {
+        let hosting = NSHostingView(rootView: ContentView().environmentObject(ThemeStore()))
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1400, height: 800),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.close() }
+        for _ in 0..<50 where window.toolbar == nil {
+            hosting.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(window.toolbar, "Pas de barre d'outils propre à la fenêtre")
+        XCTAssertNotEqual(window.toolbar?.identifier, "", "Identifiant partagé : barres synchronisées entre fenêtres")
+        hosting.layoutSubtreeIfNeeded()
+        let frameView = try XCTUnwrap(hosting.superview)
+        // Centre du premier favori : juste après les boutons de fenêtre, au milieu de la barre.
+        let point = NSPoint(x: ContentView.windowButtonsWidth + 18,
+                            y: frameView.bounds.height - ContentView.titleBarHeight / 2)
+        let hit = frameView.hitTest(point)
+        XCTAssertTrue(hit.map { $0 === hosting || $0.isDescendant(of: hosting) } ?? false,
+                      "La barre de titre vole le clic des favoris : \(String(describing: hit))")
+    }
+
     @MainActor
     func testColumnBrowserRestoresOnceAndDisplaysRequestedRootsAcrossRecreation() async throws {
         let defaults = UserDefaults.standard
@@ -625,5 +654,46 @@ final class MiniFinderTests: XCTestCase {
             if result < 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
         return data
+    }
+}
+
+// MARK: - Résolution des MKV
+
+/// Lecture de la résolution dans l'en-tête d'un MKV (AVFoundation ne lit pas ce format).
+final class MatroskaInfoTests: XCTestCase {
+    private func element(_ id: [UInt8], _ payload: [UInt8]) -> [UInt8] {
+        let size: [UInt8] = payload.count < 0x7F
+            ? [0x80 | UInt8(payload.count)]
+            : [0x40 | UInt8(payload.count >> 8), UInt8(payload.count & 0xFF)]
+        return id + size + payload
+    }
+
+    private var ebmlHeader: [UInt8] { element([0x1A, 0x45, 0xDF, 0xA3], element([0x42, 0x82], Array("matroska".utf8))) }
+
+    private var videoTracks: [UInt8] {
+        let video = element([0xE0], element([0xB0], [0x0F, 0x00]) + element([0xBA], [0x08, 0x70]))
+        let entry = element([0xAE], element([0xD7], [0x01]) + element([0x83], [0x01]) + video)
+        return element([0x16, 0x54, 0xAE, 0x6B], entry)
+    }
+
+    func testReadsPixelSizeAfterSeekHeadInUnknownSizeSegment() {
+        // SeekHead qui cite l'identifiant de Tracks : ne doit pas tromper le parcours.
+        let seekHead = element([0x11, 0x4D, 0x9B, 0x74],
+                               element([0x4D, 0xBB], element([0x53, 0xAB], [0x16, 0x54, 0xAE, 0x6B])))
+        let audio = element([0x16, 0x54, 0xAE, 0x6B], element([0xAE], element([0x83], [0x02])))
+        // Segment de taille inconnue (flux), comme l'écrivent certains enregistreurs.
+        let bytes = ebmlHeader + [0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+            + seekHead + audio + videoTracks
+        let size = MatroskaInfo.pixelSize(in: bytes)
+        XCTAssertEqual(size?.width, 3840)
+        XCTAssertEqual(size?.height, 2160)
+    }
+
+    func testStopsAtFirstClusterAndRejectsGarbage() {
+        let cluster = element([0x1F, 0x43, 0xB6, 0x75], [0x00, 0x01])
+        let bytes = ebmlHeader + element([0x18, 0x53, 0x80, 0x67], cluster + videoTracks)
+        XCTAssertNil(MatroskaInfo.pixelSize(in: bytes), "Pistes après les données vidéo : on renonce")
+        XCTAssertNil(MatroskaInfo.pixelSize(in: [0x00, 0x01, 0x02]))
+        XCTAssertNil(MatroskaInfo.pixelSize(in: []))
     }
 }

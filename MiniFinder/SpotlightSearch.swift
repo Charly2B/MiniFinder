@@ -121,7 +121,7 @@ struct SpotlightSearchField: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
+                .font(.app(size: 12))
                 .foregroundColor(theme.mainText.opacity(0.45))
 
             TextField("Rechercher dans tout le Mac…", text: Binding(
@@ -129,7 +129,7 @@ struct SpotlightSearchField: View {
                 set: { search.updateQuery($0) }
             ))
             .textFieldStyle(.plain)
-            .font(.system(size: 12))
+            .font(.app(size: 12))
             .foregroundColor(theme.mainText)
             .focused($focused)
 
@@ -139,7 +139,7 @@ struct SpotlightSearchField: View {
                     focused = false
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
+                        .font(.app(size: 12))
                         .foregroundColor(theme.mainText.opacity(0.45))
                 }
                 .buttonStyle(.plain)
@@ -147,7 +147,10 @@ struct SpotlightSearchField: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(width: 230, height: 30)
+        // Rétrécit au besoin (jusqu'à 150 pt) : à 230 pt fixes, la barre du haut dépassait le
+        // panneau à sa largeur minimale (591 pt pour 562) et tout le panneau était décalé de 14,5 pt.
+        .frame(minWidth: 150, idealWidth: 230, maxWidth: 230)
+        .frame(height: 30)
         .background(theme.mainText.opacity(0.06))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
@@ -169,7 +172,7 @@ struct SearchResultsView: View {
             // En-tête : compteur + indicateur de recherche
             HStack(spacing: 8) {
                 Text(headerText)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.app(size: 12, weight: .medium))
                     .foregroundStyle(theme.mainText.opacity(0.6))
                 if search.isSearching {
                     ProgressView().controlSize(.small)
@@ -185,12 +188,12 @@ struct SearchResultsView: View {
                 Spacer()
                 VStack(spacing: 8) {
                     Image(systemName: search.isSearching ? "hourglass" : "magnifyingglass")
-                        .font(.system(size: 30))
+                        .font(.app(size: 30))
                         .foregroundStyle(theme.mainText.opacity(0.25))
                     Text(search.isSearching
                          ? "Recherche…"
                          : "Aucun résultat pour « \(search.query) »")
-                        .font(.system(size: 13))
+                        .font(.app(size: 13))
                         .foregroundStyle(theme.mainText.opacity(0.5))
                 }
                 Spacer()
@@ -259,11 +262,11 @@ private struct SearchResultRow: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(url.lastPathComponent)
-                    .font(.system(size: 13))
+                    .font(.app(size: 13))
                     .foregroundStyle(theme.mainText)
                     .lineLimit(1)
                 Text(url.deletingLastPathComponent().path)
-                    .font(.system(size: 11))
+                    .font(.app(size: 11))
                     .foregroundStyle(theme.mainText.opacity(0.5))
                     .lineLimit(1)
                     .truncationMode(.middle)

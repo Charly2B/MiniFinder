@@ -52,6 +52,14 @@ extension NSColor {
 enum ThemeKey {
     case sidebarBg, sidebarText, toolbarBg, nasHeaderBg, col0, col1, col2, col3, mainText, selection
 
+    /// Colonne de fichiers (perforations du style Pellicule).
+    var isFileColumn: Bool {
+        switch self {
+        case .col0, .col1, .col2, .col3: return true
+        default: return false
+        }
+    }
+
     static func column(_ index: Int) -> ThemeKey {
         let keys: [ThemeKey] = [.col0, .col1, .col2, .col3]
         return keys[max(0, index) % keys.count]
@@ -98,6 +106,12 @@ final class ThemeStore: ObservableObject {
     @AppStorage("theme.mainText") private var mainTextHex: String = "#F2F3F5"
     @AppStorage("theme.selection") private var selectionHex: String = "#D4954A"
     @AppStorage("theme.glassBackgrounds") private var glassBackgrounds: Bool = true
+    /// Style Cinémathèque : titres de colonnes et de fiches en police à empattements (New York).
+    @AppStorage("theme.serifTitles") private var serifTitles: Bool = false
+    /// Style Cinémathèque : bas de la colonne d'une série teinté par les couleurs de son affiche.
+    @AppStorage("theme.posterTint") private var posterTint: Bool = false
+    /// Style d'interface choisi (Thème › Style) : palette + décors.
+    @AppStorage("theme.style") private var styleRaw: String = AppStyle.cinematheque.rawValue
 
     init() {
         if designVersion < 4 {
@@ -113,6 +127,51 @@ final class ThemeStore: ObservableObject {
             selectionHex   = "#D4954A"
             designVersion  = 4
         }
+        if designVersion < 5 {
+            // Style choisi par l'utilisateur le 29/11/2026 : Cinémathèque (sombre chaud, opaque).
+            if let cinema = ThemePreset.all.first(where: { $0.name == ThemePreset.cinematheque }) {
+                setHex(cinema.toolbarBg, for: .toolbarBg)
+                setHex(cinema.sidebarBg, for: .sidebarBg)
+                setHex(cinema.nasHeaderBg, for: .nasHeaderBg)
+                for (index, key) in [ThemeKey.col0, .col1, .col2, .col3].enumerated() { setHex(cinema.cols[index], for: key) }
+                setHex(cinema.mainText, for: .mainText)
+                setHex(cinema.selection, for: .selection)
+                serifTitles = cinema.serifTitles
+                posterTint = cinema.posterTint
+            }
+            sidebarTextHex = "#B5AA9C"
+            glassBackgrounds = false
+            designVersion = 5
+        }
+        if designVersion < 6 {
+            // Demande du 09/12/2026 : la teinte gris-bleu de la fenêtre inactive, fixe.
+            // Le verre (Fond Glass) laisse passer le fond d'écran en couleurs vives dès que la
+            // fenêtre est au premier plan ; un fond opaque ne dépend plus de la fenêtre active.
+            for key in [ThemeKey.toolbarBg, .sidebarBg, .nasHeaderBg, .col0, .col1, .col2, .col3] {
+                setHex("#456169", for: key)
+            }
+            glassBackgrounds = false
+            designVersion = 6
+        }
+    }
+
+    /// Police des titres (colonnes, fiches) selon le style.
+    var titleDesign: Font.Design { serifTitles ? .serif : .default }
+    var usesPosterTint: Bool { posterTint }
+    /// Style Cinémathèque : boutons de la barre du haut en laiton gravé.
+    var usesBrassButtons: Bool { serifTitles }
+
+    /// Style d'interface actif ; nil quand un simple préréglage de couleurs est appliqué.
+    var activeStyle: AppStyle? { serifTitles ? (AppStyle(rawValue: styleRaw) ?? .cinematheque) : nil }
+
+    /// Fond opaque des listes AppKit ; transparent en verre ou sous une texture (velours, noyer…).
+    var listsDrawBackground: Bool { !glassBackgrounds && !(activeStyle?.hasTexture ?? false) }
+
+    func apply(style: AppStyle) {
+        apply(preset: style.preset)
+        styleRaw = style.rawValue
+        glassBackgrounds = false
+        objectWillChange.send()
     }
 
     var sidebarBackground: Color { Color(hex: sidebarBgHex) }
@@ -227,6 +286,8 @@ final class ThemeStore: ObservableObject {
         setHex(preset.cols[3],      for: .col3)
         setHex(preset.mainText,     for: .mainText)
         setHex(preset.selection,    for: .selection)
+        serifTitles = preset.serifTitles
+        posterTint = preset.posterTint
         objectWillChange.send()
     }
 
@@ -252,16 +313,24 @@ struct ThemeSurfaceBackground: View {
     @ObservedObject var theme: ThemeStore
     let key: ThemeKey
     var cornerRadius: CGFloat = 0
+    /// Perforations du style Pellicule : seulement sur les colonnes de fichiers (opt-in),
+    /// jamais sur le fond de la fenêtre, la liste des partages ou la recherche.
+    var perforates = false
 
     var body: some View {
         let color = theme.color(for: key)
         Group {
             if theme.usesGlassBackgrounds {
                 glassSurface(color)
+            } else if let style = theme.activeStyle, style.hasTexture {
+                StyleTexture(style: style, base: color, perforated: perforates && key.isFileColumn)
             } else {
                 color
             }
         }
+        // Fond purement décoratif : sans cela SwiftUI garde pour lui les clics dans le vide
+        // d'une liste AppKit posée dessus (clic droit « Coller » sous les fichiers).
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder
@@ -290,7 +359,11 @@ extension View {
                     .allowsHitTesting(false)
             }
             .clipShape(shape)
-            .overlay { shape.strokeBorder(theme.mainText.opacity(0.18), lineWidth: 1) }
+            // Bordure du style (laiton, filets dorés…) ou liseré simple ; jamais cliquable.
+            .overlay {
+                StyleBorder(style: theme.activeStyle ?? .cinematheque, cornerRadius: 10,
+                            fallback: theme.mainText.opacity(0.18))
+            }
             .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
     }
 }
@@ -371,12 +444,20 @@ struct ThemePreset: Identifiable {
     let cols: [String]
     let mainText: String
     let selection: String
+    var serifTitles = false
+    var posterTint = false
+
+    static let cinematheque = "Cinémathèque"
 
     func apply(to theme: ThemeStore) {
         theme.apply(preset: self)
     }
 
     static let all: [ThemePreset] = [
+        // Sombre chaud façon programme de cinéma : titres en serif, teinte tirée des affiches.
+        ThemePreset(name: cinematheque, toolbarBg: "#1D1916", sidebarBg: "#1A1613",
+                    nasHeaderBg: "#1D1916", cols: ["#1D1916","#201B18","#1D1916","#201B18"],
+                    mainText: "#ECE4D8", selection: "#D99A52", serifTitles: true, posterTint: true),
         ThemePreset(name: "MiniFinder",  toolbarBg: "#15171C", sidebarBg: "#1B1D23",
                     nasHeaderBg: "#1B1D23", cols: ["#202228","#24262D","#202228","#24262D"],
                     mainText: "#F2F3F5", selection: "#D4954A"),
@@ -417,7 +498,7 @@ struct ThemeSettingsView: View {
             // ── Titre fenêtre ────────────────────────────────────────────────
             ZStack {
                 Text("Thème")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.app(size: 13, weight: .semibold))
                 HStack {
                     // Bouton fermer style macOS
                     Button { dismiss() } label: {
@@ -427,7 +508,7 @@ struct ThemeSettingsView: View {
                                 .frame(width: 12, height: 12)
                             if closeHovered {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 6, weight: .bold))
+                                    .font(.app(size: 6, weight: .bold))
                                     .foregroundStyle(.black.opacity(0.55))
                             }
                         }
@@ -445,10 +526,21 @@ struct ThemeSettingsView: View {
             // ── Contenu scrollable ───────────────────────────────────────────
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 22) {
+                    // Styles complets (palette + décors), boutons en laiton gravé dans tous.
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("STYLE")
+                            .font(.app(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 4)
+                        VStack(spacing: 6) {
+                            ForEach(AppStyle.allCases) { style in styleCard(style) }
+                        }
+                    }
+
                     colorSection("TAHOE") {
                         Toggle("Fond Glass", isOn: theme.glassBinding)
                             .toggleStyle(.switch)
-                            .font(.system(size: 13))
+                            .font(.app(size: 13))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
                     }
@@ -483,7 +575,7 @@ struct ThemeSettingsView: View {
                     // Préréglages
                     VStack(alignment: .leading, spacing: 8) {
                         Text("PRÉRÉGLAGES")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.app(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .padding(.leading, 4)
 
@@ -506,6 +598,47 @@ struct ThemeSettingsView: View {
 
     // MARK: Helpers
 
+    private func styleCard(_ style: AppStyle) -> some View {
+        let selected = theme.activeStyle == style
+        let preset = style.preset
+        return Button { theme.apply(style: style) } label: {
+            HStack(spacing: 12) {
+                // Aperçu : barre, barre latérale et colonnes du style, plaque de laiton.
+                HStack(spacing: 2) {
+                    Color(hex: preset.sidebarBg).frame(width: 14)
+                    VStack(spacing: 2) {
+                        Color(hex: preset.toolbarBg).frame(height: 8)
+                        HStack(spacing: 2) { ForEach(preset.cols.prefix(3), id: \.self) { Color(hex: $0) } }
+                    }
+                }
+                .frame(width: 64, height: 40)
+                .overlay(alignment: .topLeading) {
+                    BrassPlate(cornerRadius: 2).frame(width: 12, height: 6).offset(x: 18, y: 1)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(Color(hex: preset.selection).opacity(0.7), lineWidth: 1)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(style.name).font(.app(size: 13, weight: .semibold, design: .serif))
+                    Text(style.summary).font(.app(size: 11)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(hex: preset.selection))
+                }
+            }
+            .padding(8)
+            .background {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Color(hex: preset.selection).opacity(0.14) : Color.primary.opacity(0.04))
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Style \(style.name)")
+    }
+
     private var rowDivider: some View {
         Divider().padding(.leading, 44)
     }
@@ -517,7 +650,7 @@ struct ThemeSettingsView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.app(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
             VStack(spacing: 0) {
@@ -536,18 +669,18 @@ struct ThemeSettingsView: View {
         HStack(spacing: 12) {
             // Icône colorée
             Image(systemName: icon)
-                .font(.system(size: 14))
+                .font(.app(size: 14))
                 .foregroundStyle(theme.color(for: key))
                 .frame(width: 28, alignment: .center)
 
             Text(label)
-                .font(.system(size: 13))
+                .font(.app(size: 13))
 
             Spacer()
 
             // Code hex
             Text(theme.hexValue(for: key).uppercased())
-                .font(.system(size: 11, design: .monospaced))
+                .font(.app(size: 11, design: .monospaced))
                 .foregroundStyle(.tertiary)
 
             // Color well natif
@@ -583,7 +716,7 @@ struct ThemeSettingsView: View {
                         .fill(Color(hex: preset.selection))
                         .frame(width: 8, height: 8)
                     Text(preset.name)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.app(size: 11, weight: .medium))
                         .foregroundStyle(.primary)
                 }
                 .padding(.horizontal, 8)
@@ -601,5 +734,62 @@ struct ThemeSettingsView: View {
             )
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Laiton gravé (boutons du style Cinémathèque)
+
+/// Plaque de laiton brossé : dégradé métallique, arête claire en haut, liseré sombre, ombre portée.
+/// Appuyée, elle s'enfonce (ombre courte, voile sombre) ; allumée, le métal est plus clair.
+struct BrassPlate: View {
+    var pressed = false
+    var lit = false
+    var cornerRadius: CGFloat = 9
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        shape
+            .fill(LinearGradient(stops: [
+                .init(color: Color(hex: lit ? "#FFE7B8" : "#F1D8A8"), location: 0),
+                .init(color: Color(hex: lit ? "#E0A85A" : "#C9974F"), location: 0.38),
+                .init(color: Color(hex: lit ? "#B07432" : "#9C6B2C"), location: 0.64),
+                .init(color: Color(hex: lit ? "#ECC283" : "#D9B070"), location: 1)
+            ], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay {
+                // Arête éclairée en haut, ombre en bas : le relief de la plaque.
+                shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.75), Color.clear,
+                                                           Color(hex: "#46280A").opacity(0.55)],
+                                                  startPoint: .top, endPoint: .bottom), lineWidth: 1.2)
+            }
+            .overlay { shape.stroke(Color(hex: "#5A3A15"), lineWidth: 1) }
+            .overlay { if pressed { shape.fill(Color(hex: "#3C1E05").opacity(0.22)) } }
+            .shadow(color: .black.opacity(pressed ? 0.45 : 0.6), radius: pressed ? 1.5 : 5, y: pressed ? 1 : 4)
+            .allowsHitTesting(false)
+    }
+}
+
+extension View {
+    /// Icône gravée dans le laiton : encre sombre et filet de lumière sous le creux.
+    func brassEngraved() -> some View {
+        foregroundStyle(Color(hex: "#3A2810"))
+            .shadow(color: Color(hex: "#FFF0D2").opacity(0.75), radius: 0, y: 1)
+    }
+}
+
+/// Bouton en plaque de laiton qui s'enfonce à l'appui.
+struct BrassButtonStyle: ButtonStyle {
+    var lit = false
+    var width: CGFloat? = 40
+    var height: CGFloat = 36
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .brassEngraved()
+            .frame(width: width, height: height)
+            .background(BrassPlate(pressed: configuration.isPressed, lit: lit))
+            .offset(y: configuration.isPressed ? 1.5 : 0)
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(Rectangle())
     }
 }

@@ -28,7 +28,7 @@ struct BrowserPaneView: View {
             ShortcutBar(history: state.history,
                         onBack: { pane.activate(); pane.post(.navigateBack) },
                         onForward: { pane.activate(); pane.post(.navigateForward) }, search: search,
-                        showsFavorites: showsSharedToolbarControls, showsSearch: showsSharedToolbarControls)
+                        showsSearch: showsSharedToolbarControls)
                 .floatingCard(theme: theme)
                 .padding([.horizontal, .top], 14)
 
@@ -71,6 +71,7 @@ struct BrowserPaneView: View {
     private var sidebar: some View {
         SidebarView(rootURL: $state.rootURL, nasRootURL: $state.nasRootURL,
                     nasResetToken: $state.nasResetToken, mode: $state.mode)
+            .environment(\.sidebarTreeScope, showsSharedToolbarControls ? "" : "droite|")   // panneau droit = sans barre partagée (les deux sont .leading)
             .frame(width: sidebarWidth)
             .animation(.spring(duration: 0.2), value: sidebarWidth)
             .padding(side == .leading ? .leading : .trailing, 14)

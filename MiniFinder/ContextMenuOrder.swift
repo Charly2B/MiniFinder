@@ -127,9 +127,9 @@ struct ContextMenuOrderEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Ordre des commandes").font(.headline)
+            Text("Ordre des commandes").font(.app(size: 13, weight: .semibold))
             Text("Glissez les commandes ou utilisez les flèches.")
-                .font(.callout)
+                .font(.app(size: 12))
                 .foregroundStyle(.secondary)
             List(selection: $selected) {
                 ForEach(order.actions) { action in

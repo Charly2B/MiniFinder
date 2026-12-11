@@ -151,7 +151,7 @@ private struct AppTile: View {
                 .animation(.easeOut(duration: 0.12), value: isHovered)
 
                 Text(entry.name)
-                    .font(.caption)
+                    .font(.app(size: 10))
                     .foregroundStyle(theme.mainText.opacity(0.85))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)

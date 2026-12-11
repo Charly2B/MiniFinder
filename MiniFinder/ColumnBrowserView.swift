@@ -6,6 +6,8 @@ import QuickLookUI
 import QuickLookThumbnailing
 import AVFoundation
 import CoreServices
+import CoreImage
+import CoreImage.CIFilterBuiltins
 
 /// Révèle le plus grand suffixe de colonnes entières sans modifier leurs largeurs.
 struct ColumnViewportPlan {
@@ -48,10 +50,13 @@ struct ColumnBrowserView: View {
 
     @Binding var rootURL: URL
     @Binding var shouldRestoreNavigation: Bool
+    private let restoresSavedColumns: Bool
 
-    init(rootURL: Binding<URL>, shouldRestoreNavigation: Binding<Bool> = .constant(false)) {
+    init(rootURL: Binding<URL>, shouldRestoreNavigation: Binding<Bool> = .constant(false),
+         restoresSavedColumns: Bool = true) {
         _rootURL = rootURL
         _shouldRestoreNavigation = shouldRestoreNavigation
+        self.restoresSavedColumns = restoresSavedColumns
     }
 
     // ── Colonnes ──────────────────────────────────────────────────────────────
@@ -260,13 +265,16 @@ struct ColumnBrowserView: View {
         return ScrollView(.horizontal) {
             HStack(spacing: 0) {
                 ForEach(Array(columns.enumerated()), id: \.element.stableID) { index, column in
-                    renderedColumn(column, index: index, available: available, scroller: scroller)
+                    // L'espace libre (axe central déplacé) revient à la dernière colonne :
+                    // elle suit l'axe au lieu de laisser un vide à sa droite.
+                    renderedColumn(column, index: index, available: available, scroller: scroller,
+                                   extra: index == columns.count - 1 ? plan.trailingPadding : 0)
                         .padding(.leading, Self.columnSpacing)
                         .id(column.stableID)
                 }
             }
             .padding(.vertical, Self.columnSpacing)
-            .padding(.trailing, Self.columnSpacing + plan.trailingPadding)
+            .padding(.trailing, Self.columnSpacing)
         }
         // Pas d'ascenseur horizontal : la fenêtre s'agrandit pour montrer toutes les colonnes.
         .scrollIndicators(.hidden)
@@ -292,10 +300,10 @@ struct ColumnBrowserView: View {
 
     @ViewBuilder
     private func renderedColumn(_ column: BrowserColumn, index: Int, available: CGFloat,
-                                scroller: ScrollViewProxy) -> some View {
+                                scroller: ScrollViewProxy, extra: CGFloat = 0) -> some View {
         switch column {
         case .directory(let directory):
-            directoryColumn(index: index, dir: directory, onResizeEnd: {
+            directoryColumn(index: index, dir: directory, extra: extra, onResizeEnd: {
                 resizedColumnID = column.stableID
                 fitWindowAndReveal(scroller, available: available, preferredIndex: index)
             })
@@ -309,7 +317,7 @@ struct ColumnBrowserView: View {
                 }
             }
             .environmentObject(theme)
-            .frame(width: previewWidth(for: file, at: index, available: available))
+            .frame(width: previewWidth(for: file, at: index, available: available) + extra)
             .background { ThemeSurfaceBackground(theme: theme, key: key) }
             .floatingCard(theme: theme)
             .contextMenu {
@@ -464,9 +472,14 @@ struct ColumnBrowserView: View {
             // Après un clic dans une colonne, la bande ne défile pas tant que tout tient ou que
             // la fenêtre peut encore s'agrandir vers la droite (elle le fera, puis ce calage est
             // relancé) : la colonne cliquée ne bouge pas. Défilement seulement au bord de l'écran.
-            if preferredID == nil, revealAnchorIndex != nil,
-               (viewportPlan(available: available).firstVisibleIndex ?? 0) == 0 || windowCanGrowRight {
-                return
+            if preferredID == nil, revealAnchorIndex != nil {
+                // Tout tient : bande calée au début. Sans cela, un décalage pris pendant un
+                // resserrement (second panneau masqué, axe centré) restait et rognait la 1re colonne.
+                if (viewportPlan(available: available).firstVisibleIndex ?? 0) == 0 {
+                    if let firstColumn = columns.first { scroller.scrollTo(firstColumn.stableID, anchor: .leading) }
+                    return
+                }
+                if windowCanGrowRight { return }
             }
             guard let first = viewportPlan(available: available).revealIndex(
                 columnIDs: columns.map(\.stableID), preferredID: preferredID),
@@ -577,7 +590,9 @@ struct ColumnBrowserView: View {
         if columns.isEmpty {
             let canChangeRoot = shouldRestoreNavigation
             shouldRestoreNavigation = false
-            if !restoreSavedNavigation(canChangeRoot: canChangeRoot) { resetColumns() }
+            if !restoresSavedColumns || !restoreSavedNavigation(canChangeRoot: canChangeRoot) {
+                resetColumns()
+            }
         }
         recomputeItemCount()
         updateTimeMachineUsage()
@@ -608,11 +623,12 @@ struct ColumnBrowserView: View {
     }
 
     @ViewBuilder
-    private func directoryColumn(index: Int, dir: URL, onResizeEnd: @escaping () -> Void) -> some View {
+    private func directoryColumn(index: Int, dir: URL, extra: CGFloat = 0,
+                                 onResizeEnd: @escaping () -> Void) -> some View {
         let pathKey = dir.normalized.path
         // Largeur : manuelle (poignée, persistée) si fixée, sinon auto (contenu).
         let manualWidth = manualWidths[pathKey].map { CGFloat($0) }
-        let width = directoryWidth(of: dir, at: index)
+        let width = directoryWidth(of: dir, at: index) + extra
         let themeKey = ThemeKey.column(index)
         let filterBinding = Binding(
             get: { filterByPath[pathKey] ?? "" },
@@ -621,22 +637,29 @@ struct ColumnBrowserView: View {
         let savedFilter = savedFilterByPath[pathKey]
 
         VStack(alignment: .leading, spacing: 0) {
-            Text(FileManager.default.displayName(atPath: dir.path))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(theme.mainText)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            Group {
+                if let style = theme.activeStyle {
+                    StyleColumnTitle(title: FileManager.default.displayName(atPath: dir.path),
+                                     style: style, text: theme.mainText)
+                } else {
+                    Text(FileManager.default.displayName(atPath: dir.path))
+                        .font(.app(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.mainText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
                 .padding(.horizontal, 12)
                 .padding(.top, 12)
                 .padding(.bottom, 4)
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
+                    .font(.app(size: 11))
                     .foregroundStyle(theme.mainText.opacity(0.4))
                 TextField("Filtrer…", text: filterBinding)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12))
+                    .font(.app(size: 12))
                     .foregroundStyle(theme.mainText)
                     .focused($focusedFilterColumn, equals: index)
                     .onExitCommand {
@@ -653,7 +676,7 @@ struct ColumnBrowserView: View {
                         filterBinding.wrappedValue = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
+                            .font(.app(size: 11))
                             .foregroundStyle(theme.mainText.opacity(0.4))
                     }
                     .buttonStyle(.plain)
@@ -726,13 +749,16 @@ struct ColumnBrowserView: View {
             )
             .modifier(MediaFolderLayout(folder: dir, enabled: mediaFolders.contains(pathKey),
                                         rowsHeight: rowsHeights[pathKey], refreshToken: refreshToken,
+                                        selected: selectedByColumn[index],
                                         onSortBySeason: { sortBySeason($0) }))
         }
+        // Pellicule : la liste laisse les perforations visibles sur les bords.
+        .padding(.horizontal, theme.activeStyle?.columnInset ?? 0)
         // La racine du panneau n'a jamais de fiche (« Films-4K » a un nom « média »).
         .task(id: pathKey) { if index > 0 { await detectMediaFolder(dir) } }
         .frame(width: width)
         .background {
-            ThemeSurfaceBackground(theme: theme, key: themeKey)
+            ThemeSurfaceBackground(theme: theme, key: themeKey, perforates: true)
         }
         .floatingCard(theme: theme)
         // Poignée de redimensionnement à cheval sur le bord droit et l'espace
@@ -764,14 +790,14 @@ struct ColumnBrowserView: View {
             if isViewingTrash {
                 Button(action: emptyTrash) {
                     Label("Vider", systemImage: "trash.slash")
-                        .font(.system(size: 11))
+                        .font(.app(size: 11))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(theme.mainText.opacity(0.75))
                 .help("Vider la corbeille")
             }
             Text(statusText)
-                .font(.system(size: 11))
+                .font(.app(size: 11))
                 .foregroundStyle(theme.mainText.opacity(0.6))
                 .lineLimit(1)
                 .fixedSize()
@@ -804,14 +830,14 @@ struct ColumnBrowserView: View {
                 ForEach(Array(dirs.enumerated()), id: \.offset) { pos, pair in
                     if pos > 0 {
                         Image(systemName: "chevron.compact.right")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.app(size: 9, weight: .semibold))
                             .foregroundStyle(theme.mainText.opacity(0.3))
                     }
                     Button {
                         navigateToColumn(pair.0)
                     } label: {
                         Text(breadcrumbLabel(pair.1))
-                            .font(.system(size: 11))
+                            .font(.app(size: 11))
                             .foregroundStyle(theme.mainText.opacity(pair.0 == activeDirectoryIndex ? 0.95 : 0.55))
                             .lineLimit(1)
                     }
@@ -2269,7 +2295,7 @@ struct TransferProgressOverlay: View {
                         .help(current.title)
                     Spacer()
                 }
-                .font(.callout)
+                .font(.app(size: 12))
                 if transferProgress.fraction > 0 {
                     ProgressView(value: transferProgress.fraction)
                 } else {
@@ -2284,7 +2310,7 @@ struct TransferProgressOverlay: View {
                         .fontWeight(.medium)
                 }
                 .foregroundStyle(theme.mainText.opacity(0.85))
-                .font(.callout)
+                .font(.app(size: 12))
 
                 // ── Pause / Stop (transferts uniquement ; extract/COMP indispo.) ──
                 HStack(spacing: 10) {
@@ -2312,14 +2338,14 @@ struct TransferProgressOverlay: View {
                     ForEach(transferQueue.waiting) { job in
                         HStack(spacing: 6) {
                             Image(systemName: "hourglass")
-                                .font(.caption)
+                                .font(.app(size: 10))
                                 .foregroundStyle(theme.mainText.opacity(0.5))
                             Text(job.title)
-                                .font(.system(size: 12))
+                                .font(.app(size: 12))
                                 .foregroundStyle(theme.mainText.opacity(0.85))
                                 .lineLimit(1)
                             Text("en attente")
-                                .font(.caption)
+                                .font(.app(size: 10))
                                 .foregroundStyle(theme.mainText.opacity(0.5))
                             Spacer()
                             // Un job non démarré peut toujours être retiré.
@@ -2327,7 +2353,7 @@ struct TransferProgressOverlay: View {
                                 transferQueue.removeWaiting(job.id)
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 9))
+                                    .font(.app(size: 9))
                                     .foregroundStyle(theme.mainText.opacity(0.45))
                             }
                             .buttonStyle(.plain)
@@ -2673,7 +2699,7 @@ private struct FilePreviewColumnView: View {
                     .resizable().frame(width: 20, height: 20)
                 Text(fileURL.lastPathComponent)
                     .foregroundStyle(theme.mainText)
-                    .font(.callout.weight(.medium))
+                    .font(.app(size: 12, weight: .medium))
                     .lineLimit(1)
                 Spacer()
                 Button {
@@ -2730,17 +2756,18 @@ private struct FilePreviewColumnView: View {
                     } else {
                         VStack(spacing: 8) {
                             Image(systemName: "film.fill")
-                                .font(.system(size: 36))
+                                .font(.app(size: 36))
                                 .foregroundStyle(theme.mainText.opacity(0.28))
                             Text("Chargement…")
-                                .font(.caption)
+                                .font(.app(size: 10))
                                 .foregroundStyle(theme.mainText.opacity(0.38))
                         }
                         .frame(maxWidth: .infinity, minHeight: 260)
                     }
 
                     Text(MediaTitleParser.clean(fileURL.deletingPathExtension().lastPathComponent))
-                        .font(.system(size: 20, weight: .semibold))
+                        .font(.app(size: theme.titleDesign == .serif ? 24 : 20,
+                                      weight: theme.titleDesign == .serif ? .regular : .semibold, design: theme.titleDesign))
                         .foregroundStyle(theme.mainText)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
@@ -2748,7 +2775,7 @@ private struct FilePreviewColumnView: View {
 
                     if !videoDuration.isEmpty {
                         Text(videoDuration)
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .font(.app(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundStyle(theme.mainText.opacity(0.76))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -2794,16 +2821,16 @@ private struct FilePreviewColumnView: View {
     private func metaRow(icon: String, label: String, value: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 12))
+                .font(.app(size: 12))
                 .foregroundStyle(theme.mainText.opacity(0.45))
                 .frame(width: 16)
                 .padding(.leading, 12)
             Text(label)
-                .font(.system(size: 12))
+                .font(.app(size: 12))
                 .foregroundStyle(theme.mainText.opacity(0.55))
                 .frame(width: 80, alignment: .leading)
             Text(value)
-                .font(.system(size: 12, weight: .medium))
+                .font(.app(size: 12, weight: .medium))
                 .foregroundStyle(theme.mainText)
                 .lineLimit(1)
             Spacer()
@@ -2820,24 +2847,24 @@ private struct FilePreviewColumnView: View {
                 HStack(spacing: 10) {
                     if let rating = info.rating, rating > 0 {
                         Label(String(format: "%.1f", rating), systemImage: "star.fill")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.app(size: 12, weight: .semibold))
                             .foregroundStyle(theme.mainText)
                     }
                     if let year = info.year {
                         Text(year)
-                            .font(.system(size: 12))
+                            .font(.app(size: 12))
                             .foregroundStyle(theme.mainText.opacity(0.7))
                     }
                     Spacer(minLength: 0)
                 }
                 if !info.genres.isEmpty {
                     Text(info.genres.prefix(4).joined(separator: " · "))
-                        .font(.system(size: 11))
+                        .font(.app(size: 11))
                         .foregroundStyle(theme.mainText.opacity(0.6))
                 }
                 if !info.overview.isEmpty {
                     Text(info.overview)
-                        .font(.system(size: 12))
+                        .font(.app(size: 12))
                         .foregroundStyle(theme.mainText.opacity(0.85))
                         .lineLimit(10)
                         .fixedSize(horizontal: false, vertical: true)
@@ -2845,10 +2872,10 @@ private struct FilePreviewColumnView: View {
                 if !info.cast.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Distribution")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.app(size: 10, weight: .semibold))
                             .foregroundStyle(theme.mainText.opacity(0.5))
                         Text(info.cast.joined(separator: ", "))
-                            .font(.system(size: 11))
+                            .font(.app(size: 11))
                             .foregroundStyle(theme.mainText.opacity(0.78))
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -3013,23 +3040,50 @@ private struct MediaFolderLayout: ViewModifier {
     let enabled: Bool
     let rowsHeight: CGFloat?
     let refreshToken: UUID
+    /// Élément choisi dans la liste : la fiche montre ses infos (date d'ajout, taille…).
+    let selected: URL?
     let onSortBySeason: (URL) -> Void
+
+    /// Couleurs moyennes du haut et du bas de l'affiche (style Cinémathèque).
+    @State private var posterTint: [Color] = []
+    @EnvironmentObject private var theme: ThemeStore
+
+    /// Part de la colonne réservée aux fichiers (demande explicite : 60 % fichiers, 40 % fiche).
+    static let filesShare: CGFloat = 0.6
 
     func body(content: Content) -> some View {
         GeometryReader { geometry in
             let total = geometry.size.height
             let showsCard = enabled && rowsHeight != nil
-            let cardSpace = max(total - (rowsHeight ?? 0) - 1, MediaFolderCard.minimalHeight)
+            // Partage FIXE : la fiche reçoit toujours ses 40 % et y choisit sa variante (ViewThatFits),
+            // sans mesure en retour. Les versions qui mesuraient la fiche la bloquaient sur une
+            // variante réduite, et les cadres extensibles faisaient poser par SwiftUI un calque
+            // au-dessus de la liste qui volait ses clics. Liste : hauteur fixe, elle défile au-delà.
+            let listHeight = (total * Self.filesShare).rounded()
+            let cardSpace = max(0, total - listHeight)
             VStack(spacing: 0) {
-                content.frame(height: showsCard ? max(0, total - 1 - cardSpace) : nil)
+                content.frame(height: showsCard ? listHeight : nil)
                 if showsCard {
-                    // Fiche posée en bas de la colonne (demande explicite) : l'espace libre reste
-                    // entre les épisodes et la fiche, le trait de séparation suit la fiche.
                     VStack(spacing: 0) {
                         Divider()
-                        MediaFolderCard(folder: folder, refreshToken: refreshToken, onSortBySeason: onSortBySeason)
+                        MediaFolderCard(folder: folder, refreshToken: refreshToken, selected: selected,
+                                        onSortBySeason: onSortBySeason,
+                                        availableHeight: cardSpace - 1, onTint: { posterTint = $0 })
+                        Spacer(minLength: 0)
                     }
-                    .frame(height: cardSpace + 1, alignment: .bottom)
+                    .background {
+                        if let style = theme.activeStyle { StyleFicheBackground(style: style) }
+                    }
+                    .background {
+                        // Signature Cinémathèque : la fiche baigne dans les couleurs de son affiche.
+                        if theme.usesPosterTint, posterTint.count == 2 {
+                            LinearGradient(colors: [posterTint[0].opacity(0.16), posterTint[0].opacity(0.38),
+                                                    posterTint[1].opacity(0.48)],
+                                           startPoint: .top, endPoint: .bottom)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(height: cardSpace, alignment: .top)
                     .clipped()
                 }
             }
@@ -3043,23 +3097,44 @@ private struct MediaFolderCard: View {
     @EnvironmentObject var theme: ThemeStore
     let folder: URL
     let refreshToken: UUID
+    /// Épisode ou film choisi : ses infos remplacent celles du dossier (demande du 11/12/2026 :
+    /// sans colonne d'aperçu pour les vidéos des séries et films, rien ne montrait sa date d'ajout).
+    var selected: URL? = nil
     let onSortBySeason: (URL) -> Void
+    /// Hauteur de la zone de la fiche : l'affiche s'y agrandit.
+    var availableHeight: CGFloat = 0
+    /// Couleurs du haut et du bas de l'affiche (vide tant qu'il n'y a pas d'affiche).
+    var onTint: ([Color]) -> Void = { _ in }
+
+    /// Texte de la fiche selon le style (sombre sur l'étiquette crème du cabinet).
+    private var ficheText: Color { theme.activeStyle?.ficheText(default: theme.mainText) ?? theme.mainText }
+    private var ficheAccent: Color { theme.activeStyle?.ficheAccent(default: theme.selection) ?? theme.selection }
 
     @State private var poster: NSImage?
     @State private var info: TMDBMediaInfo?
     @State private var dates: [(String, String)] = []
+    /// Infos de `selected` (vide sans sélection ou en cours de lecture).
+    @State private var selectedRows: [(String, String)] = []
     /// Nombre de saisons quand des épisodes de plusieurs saisons sont en vrac.
     @State private var looseSeasons: Int?
 
     var body: some View {
         // Du plus complet au plus réduit : la première variante qui tient est affichée.
+        // L'affiche grandit avec la zone de la fiche (40 % de la colonne) : d'abord avec les dates
+        // dessous, puis seule sur toute la hauteur, avant les tailles fixes de repli.
+        let padding: CGFloat = theme.activeStyle == .cabinet ? 40 : 24
+        let fullPoster = max(120, availableHeight - padding)
         ViewThatFits(in: .vertical) {
+            card(posterHeight: max(120, fullPoster - 68), overviewLines: 16, showsCast: true, showsDates: true)
+            card(posterHeight: fullPoster, overviewLines: 14, showsCast: true, showsDates: false)
+            card(posterHeight: 270, overviewLines: 14, showsCast: true, showsDates: true)
             card(posterHeight: 210, overviewLines: 10, showsCast: true, showsDates: true)
             card(posterHeight: 165, overviewLines: 6, showsCast: true, showsDates: false)
             card(posterHeight: 120, overviewLines: 3, showsCast: false, showsDates: false)
             card(posterHeight: 84, overviewLines: 0, showsCast: false, showsDates: false)
         }
         .task(id: folder.path) { await load() }
+        .task(id: selected?.path ?? "") { await loadSelected() }
         // Relu après chaque modification du dossier (le bouton disparaît une fois rangé).
         .task(id: "\(folder.path)|\(refreshToken)") { await loadSeasons() }
     }
@@ -3081,8 +3156,9 @@ private struct MediaFolderCard: View {
                 posterView(height: posterHeight)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(MediaTitleParser.clean(folder.lastPathComponent))
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(theme.mainText)
+                        .font(theme.activeStyle.map { $0.ficheTitleFont(size: posterHeight >= 250 ? 27 : posterHeight >= 160 ? 24 : posterHeight >= 110 ? 19 : 15) }
+                              ?? .app(size: 16, weight: .semibold))
+                        .foregroundStyle(ficheText)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     if let looseSeasons {
@@ -3090,7 +3166,7 @@ private struct MediaFolderCard: View {
                             onSortBySeason(folder)
                         } label: {
                             Label("Ranger par saison (\(looseSeasons) saisons)", systemImage: "folder.badge.plus")
-                                .font(.system(size: 12))
+                                .font(.app(size: 12))
                         }
                         .help("Crée un dossier « Saison XX » par saison et y déplace les épisodes")
                     }
@@ -3098,32 +3174,32 @@ private struct MediaFolderCard: View {
                         HStack(spacing: 10) {
                             if let rating = info.rating, rating > 0 {
                                 Label(String(format: "%.1f", rating), systemImage: "star.fill")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(theme.mainText)
+                                    .font(.app(size: 12, weight: .semibold))
+                                    .foregroundStyle(theme.activeStyle != nil ? ficheAccent : ficheText)
                             }
                             if let year = info.year {
                                 Text(year)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(theme.mainText.opacity(0.7))
+                                    .font(.app(size: 12))
+                                    .foregroundStyle(theme.activeStyle != nil ? ficheAccent.opacity(0.85) : ficheText.opacity(0.7))
                             }
                         }
                         if !info.genres.isEmpty {
                             Text(info.genres.prefix(4).joined(separator: " · "))
-                                .font(.system(size: 11))
-                                .foregroundStyle(theme.mainText.opacity(0.6))
+                                .font(.app(size: 11))
+                                .foregroundStyle(ficheText.opacity(0.6))
                                 .lineLimit(1)
                         }
                         if overviewLines > 0, !info.overview.isEmpty {
                             Text(info.overview)
-                                .font(.system(size: 12))
-                                .foregroundStyle(theme.mainText.opacity(0.85))
+                                .font(.app(size: 12))
+                                .foregroundStyle(ficheText.opacity(0.85))
                                 .lineLimit(overviewLines)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if showsCast, !info.cast.isEmpty {
                             Text("Distribution : " + info.cast.joined(separator: ", "))
-                                .font(.system(size: 11))
-                                .foregroundStyle(theme.mainText.opacity(0.7))
+                                .font(.app(size: 11))
+                                .foregroundStyle(ficheText.opacity(0.7))
                                 .lineLimit(2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -3131,24 +3207,97 @@ private struct MediaFolderCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if showsDates, !dates.isEmpty {
+            // Infos de l'élément choisi : dans toutes les variantes (la fiche réduit plutôt
+            // affiche et résumé), sinon une fenêtre basse les masquait.
+            if showsDates || !selectedRows.isEmpty, !metaRows.isEmpty {
                 VStack(spacing: 3) {
-                    ForEach(dates, id: \.0) { label, value in
+                    if let selected, !selectedRows.isEmpty {
+                        Text(selected.lastPathComponent)
+                            .font(.app(size: 11, weight: .semibold))
+                            .foregroundStyle(ficheText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    ForEach(metaRows, id: \.0) { label, value in
                         HStack {
                             Text(label)
-                                .foregroundStyle(theme.mainText.opacity(0.55))
+                                .foregroundStyle(ficheText.opacity(0.55))
                                 .frame(width: 70, alignment: .leading)
                             Text(value)
                                 .fontWeight(.medium)
-                                .foregroundStyle(theme.mainText)
+                                .foregroundStyle(ficheText)
                             Spacer(minLength: 0)
                         }
-                        .font(.system(size: 11))
+                        .font(.app(size: 11))
                     }
                 }
             }
         }
-        .padding(12)
+        // Étiquette crème du cabinet : texte en retrait de son bord.
+        .padding(theme.activeStyle == .cabinet ? 20 : 12)
+    }
+
+    /// Infos de l'élément choisi s'il y en a un, sinon celles du dossier.
+    private var metaRows: [(String, String)] { selectedRows.isEmpty ? dates : selectedRows }
+
+    private func loadSelected() async {
+        selectedRows = []
+        guard let url = selected else { return }
+        let rows: [(String, String)] = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: Self.itemRows(for: url)) }
+        }
+        guard !Task.isCancelled, url == selected else { return }
+        selectedRows = rows
+        guard url.isVideoFile, let resolution = await Self.resolution(of: url),
+              !Task.isCancelled, url == selected else { return }
+        let at = (selectedRows.firstIndex { $0.0 == "Taille" } ?? 0) + 1
+        selectedRows.insert(("Résolution", resolution), at: min(at, selectedRows.count))
+    }
+
+    /// Date d'ajout dans le dossier, taille (fichiers) et date de modification.
+    /// Sur un NAS (SMB), macOS ne connaît pas la date d'ajout : la date de création sur le NAS,
+    /// moment où le fichier y est arrivé, la remplace.
+    nonisolated private static func itemRows(for url: URL) -> [(String, String)] {
+        let keys: Set<URLResourceKey> = [.addedToDirectoryDateKey, .creationDateKey, .fileSizeKey,
+                                         .isDirectoryKey, .contentModificationDateKey]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return [] }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.locale = Locale(identifier: "fr_FR")
+        var rows: [(String, String)] = []
+        if let added = values.addedToDirectoryDate ?? values.creationDate {
+            rows.append(("Ajouté", formatter.string(from: added)))
+        }
+        if values.isDirectory != true, let size = values.fileSize {
+            rows.append(("Taille", ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)))
+        }
+        if let modified = values.contentModificationDate { rows.append(("Modifié", formatter.string(from: modified))) }
+        return rows
+    }
+
+    /// Résolution : en-tête du MKV (`MatroskaInfo`, AVFoundation ne lit pas ce format), sinon
+    /// AVFoundation, sinon repère du nom de fichier (« 2160p », « 4K »…).
+    private static func resolution(of url: URL) async -> String? {
+        if let cached = VideoMetaCache.shared.resolution(url.path) { return cached }
+        if MatroskaInfo.extensions.contains(url.pathExtension.lowercased()) {
+            let size = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: MatroskaInfo.pixelSize(of: url))
+                }
+            }
+            if let size { return "\(size.width) × \(size.height)" }
+        }
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+        if let track = try? await asset.loadTracks(withMediaType: .video).first,
+           let size = try? await track.load(.naturalSize), size.width > 0, size.height > 0 {
+            return "\(Int(size.width)) × \(Int(size.height))"
+        }
+        let name = url.lastPathComponent
+        guard let range = name.range(of: #"(?i)(?<![0-9])(2160p|1080p|720p|480p|4K|UHD)(?![0-9a-z])"#,
+                                     options: .regularExpression) else { return nil }
+        return String(name[range])
     }
 
     @ViewBuilder
@@ -3160,12 +3309,13 @@ private struct MediaFolderCard: View {
                 .scaledToFill()
                 .frame(width: height * 2 / 3, height: height)
                 .clipShape(shape)
+                .modifier(StylePosterFrame(style: theme.activeStyle ?? .cinematheque, cornerRadius: 6))
         } else {
-            shape.fill(theme.mainText.opacity(0.08))
+            shape.fill(ficheText.opacity(0.08))
                 .frame(width: height * 2 / 3, height: height)
                 .overlay {
                     Image(systemName: "film")
-                        .foregroundStyle(theme.mainText.opacity(0.3))
+                        .foregroundStyle(ficheText.opacity(0.3))
                 }
         }
     }
@@ -3185,14 +3335,52 @@ private struct MediaFolderCard: View {
         guard !Task.isCancelled else { return }
         poster = local.0
         dates = local.1
+        onTint([])
+        if let image = local.0 { await reportTint(of: image) }
         let fetched = await TMDBPosterService.shared.mediaInfo(forTitle: MediaTitleParser.clean(url.lastPathComponent))
         guard !Task.isCancelled, let fetched else { return }
         info = fetched
-        if poster == nil { poster = fetched.poster }
+        if poster == nil, let remote = fetched.poster {
+            poster = remote
+            await reportTint(of: remote)
+        }
+    }
+
+    private func reportTint(of image: NSImage) async {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let colors: [NSColor] = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: Self.averageColors(of: cgImage))
+            }
+        }
+        guard !Task.isCancelled, colors.count == 2 else { return }
+        onTint(colors.map { Color(nsColor: $0) })
+    }
+
+    /// Couleur moyenne de la moitié haute puis de la moitié basse de l'affiche.
+    nonisolated private static func averageColors(of cgImage: CGImage) -> [NSColor] {
+        let image = CIImage(cgImage: cgImage)
+        let extent = image.extent
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        // Repère Core Image : origine en bas à gauche.
+        let halves = [CGRect(x: extent.minX, y: extent.midY, width: extent.width, height: extent.height / 2),
+                      CGRect(x: extent.minX, y: extent.minY, width: extent.width, height: extent.height / 2)]
+        return halves.compactMap { rect in
+            let filter = CIFilter.areaAverage()
+            filter.inputImage = image
+            filter.extent = rect
+            guard let output = filter.outputImage else { return nil }
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(output, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+            return NSColor(srgbRed: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255,
+                           blue: CGFloat(pixel[2]) / 255, alpha: 1)
+        }
     }
 
     nonisolated private static func dates(for url: URL) -> [(String, String)] {
-        let keys: [(String, URLResourceKey)] = [("Modifié", .contentModificationDateKey),
+        let keys: [(String, URLResourceKey)] = [("Ajouté", .addedToDirectoryDateKey),
+                                                ("Modifié", .contentModificationDateKey),
                                                 ("Créé", .creationDateKey),
                                                 ("Ouvert", .contentAccessDateKey)]
         guard let values = try? url.resourceValues(forKeys: Set(keys.map(\.1))) else { return [] }
@@ -3295,7 +3483,7 @@ private struct AppInfoColumnView: View {
                     .shadow(color: .black.opacity(0.25), radius: 10, y: 6)
 
                     Text(displayName)
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.app(size: 17, weight: .semibold))
                         .foregroundStyle(theme.mainText)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
@@ -3305,7 +3493,7 @@ private struct AppInfoColumnView: View {
                         NSWorkspace.shared.open(appURL)
                     } label: {
                         Label("Ouvrir", systemImage: "arrow.up.forward.app")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.app(size: 12, weight: .medium))
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -3341,16 +3529,16 @@ private struct AppInfoColumnView: View {
     private func metaRow(icon: String, label: String, value: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 12))
+                .font(.app(size: 12))
                 .foregroundStyle(theme.mainText.opacity(0.45))
                 .frame(width: 16)
                 .padding(.leading, 12)
             Text(label)
-                .font(.system(size: 12))
+                .font(.app(size: 12))
                 .foregroundStyle(theme.mainText.opacity(0.55))
                 .frame(width: 80, alignment: .leading)
             Text(value)
-                .font(.system(size: 12, weight: .medium))
+                .font(.app(size: 12, weight: .medium))
                 .foregroundStyle(theme.mainText)
                 .lineLimit(1)
             Spacer()
@@ -3455,7 +3643,7 @@ private struct GoToFolderSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Aller au dossier").font(.headline)
+            Text("Aller au dossier").font(.app(size: 13, weight: .semibold))
             TextField("/chemin/vers/le/dossier (ou ~/…)", text: $path)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 380)
@@ -3484,7 +3672,7 @@ private struct RenameSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Renommer").font(.headline)
+            Text("Renommer").font(.app(size: 13, weight: .semibold))
             TextField("Nom", text: $name)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 320)

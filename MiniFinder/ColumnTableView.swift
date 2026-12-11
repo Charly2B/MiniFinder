@@ -114,6 +114,10 @@ struct ColumnTableView: NSViewRepresentable {
         return coordinator
     }
 
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.cancelSeriesLookup()
+    }
+
     func makeNSView(context: Context) -> NSScrollView {
         let table = KeyAwareTableView()   // sous-classe qui gère ⌫ / ⌦
         table.headerView = nil
@@ -188,7 +192,7 @@ struct ColumnTableView: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle       = .overlay   // scroller flottant : ne réserve pas d'espace
         scroll.autohidesScrollers  = true
-        scroll.drawsBackground     = !theme.usesGlassBackgrounds
+        scroll.drawsBackground     = theme.listsDrawBackground
         scroll.backgroundColor     = theme.appKitBackgroundColor(for: colorThemeKey)
         scroll.documentView        = table
 
@@ -201,6 +205,7 @@ struct ColumnTableView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
+        let previousSeriesMove = context.coordinator.pane.seriesMove
         context.coordinator.pane = pane
         context.coordinator.theme = theme
         context.coordinator.colorThemeKey = colorThemeKey
@@ -218,13 +223,15 @@ struct ColumnTableView: NSViewRepresentable {
 
         // Fond géré directement en AppKit — recharge les cellules si le fond a changé
         let currentBgHex = theme.hexValue(for: colorThemeKey)
-        let currentGlass = theme.usesGlassBackgrounds
+        // « Transparent » : verre, ou texture du style peinte sous la liste.
+        let currentGlass = !theme.listsDrawBackground
         if context.coordinator.lastBgHex != currentBgHex ||
             context.coordinator.lastUsesGlassBackgrounds != currentGlass {
             context.coordinator.lastBgHex = currentBgHex
             context.coordinator.lastUsesGlassBackgrounds = currentGlass
             nsView.drawsBackground = !currentGlass
             nsView.backgroundColor = theme.appKitBackgroundColor(for: colorThemeKey)
+            (nsView.documentView as? KeyAwareTableView)?.stripeColor = RowStripes.color(forBackgroundHex: currentBgHex)
             context.coordinator.reloadAppearance()
         }
 
@@ -249,6 +256,7 @@ struct ColumnTableView: NSViewRepresentable {
         // (restaurée au lancement) et la ligne surlignée y reviendrait à chaque mise à jour.
         context.coordinator.refreshSelectionBinding($selection)
         context.coordinator.synchronizeSelectionFromBinding()
+        context.coordinator.refreshSeriesMove(previous: previousSeriesMove)
 
         // Focus clavier (← / →) : si cette colonne est la cible demandée, on en fait
         // le first responder et on sélectionne la 1re ligne si rien n'est sélectionné.
@@ -273,6 +281,13 @@ struct ColumnTableView: NSViewRepresentable {
     /// ⌘⇧N nouveau dossier).
     final class KeyAwareTableView: NSTableView, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
         weak var coordinator: Coordinator?
+        /// Bandes alternées (`RowStripes`), teinte suivant le fond de la colonne.
+        var stripeColor: NSColor? { didSet { needsDisplay = true } }
+
+        override func drawBackground(inClipRect clipRect: NSRect) {
+            super.drawBackground(inClipRect: clipRect)
+            if let stripeColor { RowStripes.draw(in: self, clip: clipRect, color: stripeColor) }
+        }
 
         override func becomeFirstResponder() -> Bool {
             let accepted = super.becomeFirstResponder()
@@ -447,6 +462,13 @@ struct ColumnTableView: NSViewRepresentable {
         let onDoubleOpen: (URL) -> Void
         var pendingOpenWork: DispatchWorkItem? = nil
         private var isReloading = false
+        private var isSelectingRevealedEpisode = false
+        private var seriesLookup: Task<Void, Never>?
+        nonisolated private static let seriesButtonWidth: CGFloat = 20
+        nonisolated private static let seriesButtonGap: CGFloat = 3
+        nonisolated private static let seriesButtonSpace = seriesButtonWidth + seriesButtonGap
+
+        private var supportsSeriesAction: Bool { columnIndex == 0 && pane.openSeriesOnRight != nil }
         let onMove: ([URL], FileClipboardMode, URL) -> Void
 
         let onCopy: ([URL]) -> Void
@@ -499,7 +521,7 @@ struct ColumnTableView: NSViewRepresentable {
         private var childPresentations: [String: [String: ColumnRowPresentation]] = [:]
         /// Frontière de mesure, remplaçable pour contrôler les lectures lentes en test.
         var measureText: @Sendable (String, CGFloat) -> CGFloat = { text, pointSize in
-            (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: pointSize)]).width
+            (text as NSString).size(withAttributes: [.font: AppFont.nsFont(size: pointSize)]).width
         }
         private static let imageExtensions: Set<String> = [
             "png", "jpg", "jpeg", "gif", "heic", "heif",
@@ -738,6 +760,7 @@ struct ColumnTableView: NSViewRepresentable {
             let presentations = rowPresentations
             let reload = reloadGeneration
             let directoryPath = directory.standardizedFileURL.path
+            let supportsSeriesAction = supportsSeriesAction
             filterTask = Task.detached(priority: .userInitiated) { [weak self] in
                 // Une saison dépliée reste visible si un épisode correspond au filtre.
                 var visible: [URL] = []
@@ -754,7 +777,10 @@ struct ColumnTableView: NSViewRepresentable {
                     // Les épisodes dépliés ne contribuent pas à la largeur de la colonne.
                     if item.deletingLastPathComponent().standardizedFileURL.path == directoryPath,
                        let presentation = presentations[item.path] {
-                        maxText = max(maxText, presentation.nameWidth)
+                        // Réserve la place de la validation sans élargir la colonne après le clic.
+                        let actionSpace = supportsSeriesAction && SeriesFolderLookup.episodeTitle(for: item) != nil
+                            ? 2 * Self.seriesButtonSpace : 0
+                        maxText = max(maxText, presentation.nameWidth + actionSpace)
                         maxDetail = max(maxDetail, presentation.detailWidth)
                     }
                 }
@@ -1068,7 +1094,7 @@ struct ColumnTableView: NSViewRepresentable {
                 detail.isEditable    = false
                 detail.isSelectable  = false
                 detail.alignment     = .right
-                detail.font          = .systemFont(ofSize: 10)
+                detail.font          = AppFont.nsFont(size: 10)
                 detail.lineBreakMode = .byClipping
                 detail.translatesAutoresizingMaskIntoConstraints = false
                 detail.setContentHuggingPriority(.required, for: .horizontal)
@@ -1091,6 +1117,7 @@ struct ColumnTableView: NSViewRepresentable {
                 tf.isEditable      = false   // activé seulement lors du rename
                 tf.isSelectable    = false
                 tf.lineBreakMode   = .byTruncatingMiddle
+                tf.font            = AppFont.nsFont(size: 13)
                 tf.translatesAutoresizingMaskIntoConstraints = false
                 tf.delegate        = self
                 // Le nom se tronque en priorité ; la date à droite garde toute sa place
@@ -1098,9 +1125,11 @@ struct ColumnTableView: NSViewRepresentable {
                 tf.setContentHuggingPriority(.defaultLow, for: .horizontal)
                 cell.addSubview(tf)
                 cell.textField = tf
+                let nameLimit = tf.trailingAnchor.constraint(lessThanOrEqualTo: detail.leadingAnchor, constant: -6)
+                nameLimit.identifier = "fileNameLimit"
                 NSLayoutConstraint.activate([
                     tf.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 6),
-                    tf.trailingAnchor.constraint(equalTo: detail.leadingAnchor, constant: -6),
+                    nameLimit,
                     tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
                 ])
             }
@@ -1108,9 +1137,107 @@ struct ColumnTableView: NSViewRepresentable {
             let textColor  = readableTextNSColor(forBgHex: theme.hexValue(for: colorThemeKey))
             tf.textColor   = textColor
 
+            let showsSeriesArrow = supportsSeriesAction && SeriesFolderLookup.episodeTitle(for: url) != nil
+            let move = showsSeriesArrow && pane.seriesMove?.episode.path == url.path ? pane.seriesMove : nil
+            let actionCount = (showsSeriesArrow ? 1 : 0) + (move == nil ? 0 : 1)
+            cell.constraints.first { $0.identifier == "fileNameLimit" }?.constant =
+                -6 - CGFloat(actionCount) * Self.seriesButtonSpace
+            updateSeriesButtons(in: cell, after: tf, showsArrow: showsSeriesArrow, move: move, color: textColor)
+
             detail.stringValue = detailString(for: url)
             detail.textColor   = textColor.withAlphaComponent(0.5)
             return cell
+        }
+
+        private func updateSeriesButtons(in cell: NSTableCellView, after name: NSTextField,
+                                         showsArrow: Bool, move: SeriesMove?, color: NSColor) {
+            let arrowTag = 100
+            let moveTag = 101
+            let existingArrow = cell.viewWithTag(arrowTag) as? NSButton
+            let existingMove = cell.viewWithTag(moveTag) as? NSButton
+            existingArrow?.isHidden = !showsArrow
+            existingMove?.isHidden = move == nil
+            guard showsArrow else { return }
+
+            let arrow = existingArrow ?? makeSeriesButton(in: cell, after: name, tag: arrowTag,
+                symbol: "arrow.right", identifier: "ouvrir-dossier-serie", action: #selector(openEpisodeSeries(_:)))
+            let openLabel = "Ouvrir le dossier de la série à droite"
+            arrow.toolTip = openLabel
+            arrow.setAccessibilityLabel(openLabel)
+            arrow.contentTintColor = color.withAlphaComponent(0.8)
+
+            guard let move else { return }
+            let confirmation = existingMove ?? makeSeriesButton(in: cell, after: arrow, tag: moveTag,
+                symbol: "circle.fill", identifier: "deplacer-episode", action: #selector(confirmEpisodeMove(_:)))
+            let folderName = move.folder.lastPathComponent
+            let destination = SeasonFolders.isSeasonFolder(move.folder)
+                ? "\(move.folder.deletingLastPathComponent().lastPathComponent) / \(folderName)" : folderName
+            let moveLabel = "Déplacer l’épisode vers « \(destination) »"
+            confirmation.toolTip = moveLabel
+            confirmation.setAccessibilityLabel(moveLabel)
+            confirmation.contentTintColor = .systemGreen
+        }
+
+        private func makeSeriesButton(in cell: NSTableCellView, after precedingView: NSView, tag: Int,
+                                      symbol: String, identifier: String, action: Selector) -> NSButton {
+            let button = NSButton()
+            button.tag = tag
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+            button.imagePosition = .imageOnly
+            button.isBordered = false
+            button.setAccessibilityIdentifier(identifier)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.target = self
+            button.action = action
+            cell.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.leadingAnchor.constraint(equalTo: precedingView.trailingAnchor, constant: Self.seriesButtonGap),
+                button.centerYAnchor.constraint(equalTo: precedingView.centerYAnchor),
+                button.widthAnchor.constraint(equalToConstant: Self.seriesButtonWidth),
+                button.heightAnchor.constraint(equalToConstant: Self.seriesButtonWidth)
+            ])
+            return button
+        }
+
+        @objc private func openEpisodeSeries(_ sender: NSButton) {
+            guard !sender.isHidden, supportsSeriesAction, let tableView,
+                  let openSeries = pane.openSeriesOnRight else { return }
+            let row = tableView.row(for: sender)
+            guard items.indices.contains(row) else { return }
+            let episode = items[row]
+            pane.activate()
+            cancelSeriesLookup()
+            sender.isEnabled = false
+            seriesLookup = Task { [weak self, weak sender] in
+                defer { sender?.isEnabled = true }
+                guard await openSeries(episode), !Task.isCancelled else { return }
+                self?.selectRevealedEpisode(episode)
+            }
+        }
+
+        @objc private func confirmEpisodeMove(_ sender: NSButton) {
+            guard !sender.isHidden, supportsSeriesAction, let tableView,
+                  let move = pane.seriesMove, let consume = pane.consumeSeriesMove else { return }
+            let row = tableView.row(for: sender)
+            guard items.indices.contains(row), items[row].path == move.episode.path, consume(move) else { return }
+            pane.activate()
+            onMove([move.episode], .cut, move.folder)
+        }
+
+        func refreshSeriesMove(previous: SeriesMove?) {
+            guard supportsSeriesAction, previous != pane.seriesMove, let tableView else { return }
+            let paths = Set([previous?.episode.path, pane.seriesMove?.episode.path].compactMap { $0 })
+            let rows = IndexSet(items.indices.filter { paths.contains(items[$0].path) })
+            guard !rows.isEmpty else { return }
+            guard renameURL == nil else { deferredRowsUpdate = true; return }
+            withoutSelectionCallbacks {
+                tableView.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+            }
+        }
+
+        func cancelSeriesLookup() {
+            seriesLookup?.cancel()
         }
 
         /// Texte secondaire affiché à droite (date/taille), avec cache par chemin.
@@ -1232,6 +1359,13 @@ struct ColumnTableView: NSViewRepresentable {
             }
         }
 
+        private func selectRevealedEpisode(_ episode: URL) {
+            guard let row = items.firstIndex(of: episode) else { return }
+            isSelectingRevealedEpisode = true
+            defer { isSelectingRevealedEpisode = false }
+            tableView?.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !isReloading else { return }
             let urls = selectedURLs
@@ -1240,7 +1374,7 @@ struct ColumnTableView: NSViewRepresentable {
             // En multi-sélection (Shift/Cmd-click), on ne navigue pas — sinon
             // l'ajout d'un item à la sélection ouvre le 1er fichier en preview
             // ou pousse une nouvelle colonne, ce qui casse le geste utilisateur.
-            guard urls.count == 1, let first = urls.first else { return }
+            guard !isSelectingRevealedEpisode, urls.count == 1, let first = urls.first else { return }
             // Une saison se déplie au clic (singleClick) : pas de colonne de plus.
             guard !isExpandable(first) else { return }
             onOpen(first)
@@ -1598,8 +1732,9 @@ struct ColumnTableView: NSViewRepresentable {
                 guard let self else { return }
 
                 // Fond AppKit immédiat
-                self.scrollView?.drawsBackground = !self.theme.usesGlassBackgrounds
+                self.scrollView?.drawsBackground = self.theme.listsDrawBackground
                 self.scrollView?.backgroundColor = self.theme.appKitBackgroundColor(for: key)
+                (self.tableView as? KeyAwareTableView)?.stripeColor = RowStripes.color(forBackgroundHex: hex)
 
                 // Texte des cellules visibles mis à jour directement (pas de reloadData)
                 let textColor = self.readableTextNSColor(forBgHex: hex)

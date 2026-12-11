@@ -71,106 +71,142 @@ final class ShortcutBarStore: ObservableObject {
 // MARK: - ShortcutBar View
 
 struct ShortcutBar: View {
-    /// Taille compacte des boutons de la barre horizontale.
-    private let favoriteButtonSize: CGFloat = 36
     @ObservedObject var history: NavigationHistory
     var onBack:    () -> Void
     var onForward: () -> Void
     @ObservedObject var search: SpotlightSearchStore
-    var showsFavorites = true
     var showsSearch = true
     @EnvironmentObject var theme: ThemeStore
-    @ObservedObject private var store = ShortcutBarStore.shared
     @Environment(\.browserPane) private var pane
+    /// Second panneau affiché ou masqué (partagé avec ContentView, mémorisé).
+    @AppStorage(ContentView.showsSecondPaneKey) private var showsSecondPane = true
+
+    var body: some View {
+        // Les favoris sont dans la barre de titre (`FavoritesBar`), sur toute la largeur de la
+        // fenêtre : ici, seulement la navigation, le tri et la recherche du panneau.
+        HStack(spacing: 6) {
+            // ── Navigation ────────────────────────────────────────────
+            if theme.usesBrassButtons {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left").font(.app(size: 15, weight: .bold))
+                }
+                .buttonStyle(BrassButtonStyle(height: 38))
+                .disabled(!history.canGoBack)
+                .help("Précédent  ⌘[")
+                .keyboardShortcut(pane.id == nil ? KeyboardShortcut("[", modifiers: .command) : nil)
+            } else {
+            Button(action: onBack) {
+                Image(systemName: "chevron.left")
+                    .font(.app(size: 15, weight: .semibold))
+                    .foregroundColor(history.canGoBack ? theme.mainText.opacity(0.86) : theme.mainText.opacity(0.22))
+                    .frame(width: 44, height: 44)
+                    .background(toolbarButtonBackground(enabled: history.canGoBack))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!history.canGoBack)
+            .help("Précédent  ⌘[")
+            .keyboardShortcut(pane.id == nil ? KeyboardShortcut("[", modifiers: .command) : nil)
+            }
+
+            if theme.usesBrassButtons {
+                Button(action: onForward) {
+                    Image(systemName: "chevron.right").font(.app(size: 15, weight: .bold))
+                }
+                .buttonStyle(BrassButtonStyle(height: 38))
+                .disabled(!history.canGoForward)
+                .help("Suivant  ⌘]")
+                .keyboardShortcut(pane.id == nil ? KeyboardShortcut("]", modifiers: .command) : nil)
+            } else {
+            Button(action: onForward) {
+                Image(systemName: "chevron.right")
+                    .font(.app(size: 15, weight: .semibold))
+                    .foregroundColor(history.canGoForward ? theme.mainText.opacity(0.86) : theme.mainText.opacity(0.22))
+                    .frame(width: 44, height: 44)
+                    .background(toolbarButtonBackground(enabled: history.canGoForward))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!history.canGoForward)
+            .help("Suivant  ⌘]")
+            .keyboardShortcut(pane.id == nil ? KeyboardShortcut("]", modifiers: .command) : nil)
+            }
+
+            Spacer(minLength: 0)
+
+            // Bouton Tri
+            SortMenuButton(sort: pane.sortStore)
+
+            // Recherche globale Spotlight (façon Finder)
+            if showsSearch {
+                SpotlightSearchField(search: search)
+                secondPaneButton
+            }
+        }
+        .frame(height: 44)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5)
+        .background {
+            ThemeSurfaceBackground(theme: theme, key: .toolbarBg)
+        }
+        .contextMenu {
+            Button("Couleur de fond…") {
+                BackgroundColorPicker.shared.present(initialColor: theme.toolbarBackground) { hex in
+                    theme.applyHex(hex, for: .toolbarBg)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func toolbarButtonBackground(enabled: Bool) -> some ShapeStyle {
+        enabled ? AnyShapeStyle(theme.mainText.opacity(0.07)) : AnyShapeStyle(Color.clear)
+    }
+
+}
+
+// MARK: - Favoris (barre de titre, toute la largeur de la fenêtre)
+
+/// Rangée des favoris placée dans la barre de titre : sa largeur est celle de la fenêtre,
+/// plus celle d'un panneau (demande du 11/12/2026, les favoris passaient dans » dès qu'une
+/// colonne était étroite).
+struct FavoritesBar: View {
+    private let favoriteButtonSize: CGFloat = 36
+    /// Place d'un favori dans la rangée : bouton, marge et espacement.
+    static let step: CGFloat = 36 + 4 + 6
+    @EnvironmentObject var theme: ThemeStore
+    @ObservedObject private var store = ShortcutBarStore.shared
     @State private var showAddSheet = false
     @State private var isDropTarget = false
     @State private var draggingItem: AppShortcutItem? = nil
+    /// Largeur réellement disponible pour les favoris.
+    @State private var favoritesWidth: CGFloat = 0
 
     var body: some View {
         ZStack {
             // Overlay drop AppKit — placé en arrière-plan pour ne pas masquer
             // les cibles de drop SwiftUI des icônes (réordonnancement).
             // Reçoit les drags d'apps depuis Finder ET colonnes AppKit.
-            if showsFavorites {
-                ToolbarDropReceiver(isTargeted: $isDropTarget) { url in
-                    addApp(from: url)
-                }
-                .allowsHitTesting(false)
+            ToolbarDropReceiver(isTargeted: $isDropTarget) { url in
+                addApp(from: url)
             }
+            .allowsHitTesting(false)
 
-            VStack(alignment: .leading, spacing: 2) {
-              Text("Mes favoris")
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundColor(theme.mainText.opacity(0.5))
-                .padding(.leading, 113)
-                // Réserve la même hauteur dans les deux panneaux.
-                .opacity(showsFavorites ? 1 : 0)
-                .accessibilityHidden(!showsFavorites)
-
-              HStack(spacing: 6) {
-                // ── Navigation ────────────────────────────────────────────
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(history.canGoBack ? theme.mainText.opacity(0.86) : theme.mainText.opacity(0.22))
-                        .frame(width: 44, height: 52)
-                        .background(toolbarButtonBackground(enabled: history.canGoBack))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(!history.canGoBack)
-                .help("Précédent  ⌘[")
-                .keyboardShortcut(pane.id == nil ? KeyboardShortcut("[", modifiers: .command) : nil)
-
-                Button(action: onForward) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(history.canGoForward ? theme.mainText.opacity(0.86) : theme.mainText.opacity(0.22))
-                        .frame(width: 44, height: 52)
-                        .background(toolbarButtonBackground(enabled: history.canGoForward))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(!history.canGoForward)
-                .help("Suivant  ⌘]")
-                .keyboardShortcut(pane.id == nil ? KeyboardShortcut("]", modifiers: .command) : nil)
-
-                Rectangle()
-                    .fill(theme.mainText.opacity(0.08))
-                    .frame(width: 1, height: 34)
-                    .padding(.horizontal, 3)
-
-                if showsFavorites {
-                  ScrollView(.horizontal, showsIndicators: false) {
-                  HStack(spacing: 6) {
-                 ForEach(store.shortcuts) { item in
-                     AppShortcutButton(item: item, size: favoriteButtonSize)
-                        .opacity(draggingItem == item ? 0.4 : 1)
-                        .onDrag {
-                            draggingItem = item
-                            return NSItemProvider(object: item.id.uuidString as NSString)
-                        }
-                        .onDrop(
-                            of: [.plainText],
-                            delegate: ShortcutReorderDelegate(item: item, store: store, dragging: $draggingItem)
-                        )
-                        .contextMenu {
-                            Button("Retirer \"\(item.displayName)\"") {
-                                store.remove(id: item.id)
-                            }
-                        }
-                }
-
-                  }
-                }
-                .frame(height: 52)
-
+            HStack(spacing: 6) {
+                favoritesStrip
                 // Bouton « + »
+                if theme.usesBrassButtons {
+                    Button { showAddSheet = true } label: {
+                        Image(systemName: "plus").font(.app(size: 16, weight: .bold))
+                    }
+                    .buttonStyle(BrassButtonStyle(height: 38))
+                    .help("Ajouter un raccourci")
+                } else {
                 Button {
                     showAddSheet = true
                  } label: {
                      Image(systemName: "plus")
-                         .font(.system(size: 18, weight: .semibold))
+                         .font(.app(size: 18, weight: .semibold))
                          .foregroundColor(theme.mainText.opacity(0.55))
                          .frame(width: favoriteButtonSize, height: favoriteButtonSize)
                          .background(theme.mainText.opacity(0.06))
@@ -183,25 +219,12 @@ struct ShortcutBar: View {
                 .buttonStyle(.plain)
                 .help("Ajouter un raccourci")
                 }
-
-                // Bouton Tri
-                SortMenuButton(sort: pane.sortStore)
-
-                // Recherche globale Spotlight (façon Finder)
-                if showsSearch {
-                    SpotlightSearchField(search: search)
-                } else {
-                    Spacer(minLength: 0)
-                }
-
-              }
-              .frame(height: 52)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
+            // Pas de `Spacer` : il ajouterait 6 pt d'espacement non compté dans
+            // `ContentView.favoritesWidth` et le dernier favori passerait dans ».
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            // Retour visuel pendant le survol
-            if showsFavorites && isDropTarget {
+            if isDropTarget {
                 RoundedRectangle(cornerRadius: 6)
                     .stroke(Color.accentColor, lineWidth: 2)
                     .background(Color.accentColor.opacity(0.1).cornerRadius(6))
@@ -209,33 +232,18 @@ struct ShortcutBar: View {
                     .allowsHitTesting(false)
                     .overlay(alignment: .center) {
                         Label("Ajouter à la barre", systemImage: "plus.circle.fill")
-                            .font(.callout.weight(.medium))
+                            .font(.app(size: 12, weight: .medium))
                             .foregroundStyle(Color.accentColor)
                             .allowsHitTesting(false)
                     }
             }
         }
-        .background {
-            ThemeSurfaceBackground(theme: theme, key: .toolbarBg)
-        }
-        .contextMenu {
-            Button("Couleur de fond…") {
-                BackgroundColorPicker.shared.present(initialColor: theme.toolbarBackground) { hex in
-                    theme.applyHex(hex, for: .toolbarBg)
-                }
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
         .animation(.easeInOut(duration: 0.12), value: isDropTarget)
         .sheet(isPresented: $showAddSheet) {
             AddShortcutSheet { item in
                 store.add(item)
             }
         }
-    }
-
-    private func toolbarButtonBackground(enabled: Bool) -> some ShapeStyle {
-        enabled ? AnyShapeStyle(theme.mainText.opacity(0.07)) : AnyShapeStyle(Color.clear)
     }
 
     /// Extrait le bundleID d'une URL .app et l'ajoute à la barre.
@@ -433,7 +441,9 @@ private struct AppShortcutButton: View {
         }
     }
 
-    private func launch() {
+    private func launch() { Self.launch(item) }
+
+    static func launch(_ item: AppShortcutItem) {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.bundleID) else {
             NSSound.beep()
             return
@@ -485,7 +495,7 @@ private struct AddShortcutSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Ajouter un raccourci")
-                .font(.headline)
+                .font(.app(size: 13, weight: .semibold))
 
             TextField("Rechercher une app…", text: $searchText)
                 .textFieldStyle(.roundedBorder)
@@ -744,25 +754,153 @@ private struct SortMenuButton: View {
                 }
             }
         } label: {
+            if theme.usesBrassButtons {
+                HStack(spacing: 5) {
+                    Image(systemName: sortIcon).font(.app(size: 14, weight: .bold))
+                    Image(systemName: sort.order == .ascending ? "chevron.up" : "chevron.down")
+                        .font(.app(size: 9, weight: .heavy))
+                }
+                .brassEngraved()
+                .frame(width: 56, height: 38)
+                .background(BrassPlate())
+            } else {
             HStack(spacing: 4) {
                 Image(systemName: sortIcon)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.app(size: 14, weight: .semibold))
                     .foregroundColor(theme.mainText.opacity(0.9))
                 Image(systemName: sort.order == .ascending ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.app(size: 9, weight: .bold))
                     .foregroundColor(theme.mainText.opacity(0.55))
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .background(theme.mainText.opacity(0.055))
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
         .help("Trier les fichiers : \(sort.field.displayName)")
     }
 
     private var sortIcon: String {
         sort.field.systemImage
+    }
+}
+
+// MARK: - Bouton du second panneau
+
+private extension ShortcutBar {
+    /// Icône seule : allumée quand les deux panneaux sont visibles, éteinte sinon.
+    @ViewBuilder
+    var secondPaneButton: some View {
+        if theme.usesBrassButtons {
+            Button { showsSecondPane.toggle() } label: {
+                Image(systemName: "rectangle.split.2x1").font(.app(size: 14, weight: .bold))
+            }
+            .buttonStyle(BrassButtonStyle(lit: showsSecondPane, width: 40, height: 32))
+            .help(showsSecondPane ? "Masquer le second panneau (⌥⌘2)" : "Afficher le second panneau (⌥⌘2)")
+            .accessibilityLabel(showsSecondPane ? "Masquer le second panneau" : "Afficher le second panneau")
+        } else {
+        Button {
+            showsSecondPane.toggle()
+        } label: {
+            Image(systemName: "rectangle.split.2x1")
+                .font(.app(size: 14))
+                .foregroundStyle(showsSecondPane ? Color.accentColor : theme.mainText.opacity(0.55))
+                .frame(width: 30, height: 26)
+                .background {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(showsSecondPane ? Color.accentColor.opacity(0.18) : .clear)
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(theme.mainText.opacity(showsSecondPane ? 0 : 0.2), lineWidth: 1)
+                }
+        }
+        .buttonStyle(.plain)
+        .help(showsSecondPane ? "Masquer le second panneau (⌥⌘2)" : "Afficher le second panneau (⌥⌘2)")
+        .accessibilityLabel(showsSecondPane ? "Masquer le second panneau" : "Afficher le second panneau")
+        }
+    }
+}
+
+// MARK: - Favoris : débordement dans un bouton »
+
+extension FavoritesBar {
+    /// Les favoris qui tiennent restent visibles ; les autres passent dans le menu ».
+    /// Largeur : celle de la fenêtre, moins les boutons de fenêtre (voir `ContentView`).
+    @ViewBuilder
+    var favoritesStrip: some View {
+        let step = Self.step
+        let fitting = max(0, Int((favoritesWidth + 6) / step))
+        let overflows = store.shortcuts.count > fitting
+        let shown = overflows ? max(0, fitting - 1) : store.shortcuts.count
+        HStack(spacing: 6) {
+            ForEach(store.shortcuts.prefix(shown)) { item in
+                AppShortcutButton(item: item, size: favoriteButtonSize)
+                    .opacity(draggingItem == item ? 0.4 : 1)
+                    .onDrag {
+                        draggingItem = item
+                        return NSItemProvider(object: item.id.uuidString as NSString)
+                    }
+                    .onDrop(
+                        of: [.plainText],
+                        delegate: ShortcutReorderDelegate(item: item, store: store, dragging: $draggingItem)
+                    )
+                    .contextMenu {
+                        Button("Retirer \"\(item.displayName)\"") {
+                            store.remove(id: item.id)
+                        }
+                    }
+            }
+            if overflows {
+                overflowMenu(Array(store.shortcuts.dropFirst(shown)))
+            }
+        }
+        .frame(minWidth: step, maxWidth: CGFloat(max(1, store.shortcuts.count)) * step, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { favoritesWidth = $0 }
+        .frame(height: 40)
+    }
+
+    private func overflowMenu(_ items: [AppShortcutItem]) -> some View {
+        Menu {
+            ForEach(items) { item in
+                Button {
+                    AppShortcutButton.launch(item)
+                } label: {
+                    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.bundleID) {
+                        Label { Text(item.displayName) } icon: {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                        }
+                    } else {
+                        Text(item.displayName)
+                    }
+                }
+            }
+        } label: {
+            if theme.usesBrassButtons {
+                Image(systemName: "chevron.right.2")
+                    .font(.app(size: 13, weight: .bold))
+                    .brassEngraved()
+                    .frame(width: 40, height: 38)
+                    .background(BrassPlate())
+            } else {
+                Image(systemName: "chevron.right.2")
+                    .font(.app(size: 13, weight: .semibold))
+                    .foregroundColor(theme.mainText.opacity(0.7))
+                    .frame(width: favoriteButtonSize, height: favoriteButtonSize)
+                    .background(theme.mainText.opacity(0.06))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Autres favoris (\(items.count))")
+        .accessibilityLabel("Autres favoris")
     }
 }

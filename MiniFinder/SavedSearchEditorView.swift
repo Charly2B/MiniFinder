@@ -16,7 +16,7 @@ struct SavedSearchEditorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(existing == nil ? "Sauver la recherche" : "Modifier la recherche")
-                .font(.headline)
+                .font(.app(size: 13, weight: .semibold))
             TextField("Nom de la recherche", text: $name)
             TextField("Nom contient…", text: $nameContains)
             TextField("Extension (ex. mkv)", text: $fileExtension)

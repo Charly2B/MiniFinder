@@ -24,7 +24,7 @@ struct MediaRenameView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Renommer automatiquement").font(.headline)
+                Text("Renommer automatiquement").font(.app(size: 13, weight: .semibold))
                 Spacer()
                 if isLoading { ProgressView().controlSize(.small) }
             }
@@ -50,7 +50,7 @@ struct MediaRenameView: View {
             Divider()
             HStack {
                 Text("\(includedCount) à renommer")
-                    .font(.caption)
+                    .font(.app(size: 10))
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Annuler") { dismiss() }
@@ -72,21 +72,21 @@ struct MediaRenameView: View {
                 .disabled(!isRenamable(p))
             VStack(alignment: .leading, spacing: 2) {
                 Text(p.url.lastPathComponent)
-                    .font(.system(size: 12))
+                    .font(.app(size: 12))
                     .foregroundStyle(theme.mainText.opacity(0.55))
                     .lineLimit(1)
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.turn.down.right")
-                        .font(.system(size: 10))
+                        .font(.app(size: 10))
                         .foregroundStyle(theme.mainText.opacity(0.4))
                     if isRenamable(p) {
                         Text(p.newName)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.app(size: 13, weight: .medium))
                             .foregroundStyle(theme.mainText)
                             .lineLimit(1)
                     } else {
                         Text(p.status)
-                            .font(.system(size: 12))
+                            .font(.app(size: 12))
                             .foregroundStyle(.orange)
                     }
                 }

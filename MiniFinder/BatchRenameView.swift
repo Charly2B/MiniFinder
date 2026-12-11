@@ -171,7 +171,7 @@ struct BatchRenameView: View {
             // ── En-tête ──
             HStack {
                 Text("Renommer en lot — \(files.count) élément\(files.count > 1 ? "s" : "")")
-                    .font(.headline)
+                    .font(.app(size: 13, weight: .semibold))
                 Spacer()
                 if isApplying { ProgressView().controlSize(.small) }
             }
@@ -197,7 +197,7 @@ struct BatchRenameView: View {
                         TextField("remplacement", text: $replaceString)
                     }
                     Toggle("Insensible à la casse", isOn: $ignoreCase)
-                        .font(.system(size: 12))
+                        .font(.app(size: 12))
                 case .prefixSuffix:
                     HStack(spacing: 8) {
                         Text("Préfixe")
@@ -218,7 +218,7 @@ struct BatchRenameView: View {
                             .fixedSize()
                     }
                     Text("Chaque « # » donne un chiffre : ### → 001, 002… (extrémité du nom, extension préservée)")
-                        .font(.system(size: 11))
+                        .font(.app(size: 11))
                         .foregroundStyle(theme.mainText.opacity(0.45))
                 case .caseChange:
                     Picker("Casse", selection: $caseStyle) {
@@ -245,7 +245,7 @@ struct BatchRenameView: View {
                     }
                     if files.count > displayed.count {
                         Text("… et \(files.count - displayed.count) autres")
-                            .font(.system(size: 11))
+                            .font(.app(size: 11))
                             .foregroundStyle(theme.mainText.opacity(0.4))
                             .padding(.vertical, 8)
                     }
@@ -255,7 +255,7 @@ struct BatchRenameView: View {
             Divider()
             HStack {
                 Text("\(validCount) à renommer" + (hasConflict ? " — conflits ✕ à corriger" : ""))
-                    .font(.caption)
+                    .font(.app(size: 10))
                     .foregroundStyle(hasConflict ? .orange : .secondary)
                 Spacer()
                 Button("Annuler") { dismiss() }
@@ -300,7 +300,7 @@ struct BatchRenameView: View {
 
     private func headerRow(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 11, weight: .semibold))
+            .font(.app(size: 11, weight: .semibold))
             .foregroundStyle(theme.mainText.opacity(0.4))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
@@ -312,22 +312,22 @@ struct BatchRenameView: View {
             Image(systemName: p.url.isDirectory ? "folder.fill" : "doc")
                 .foregroundStyle(theme.mainText.opacity(0.4))
             Text(p.url.lastPathComponent)
-                .font(.system(size: 12))
+                .font(.app(size: 12))
                 .foregroundStyle(theme.mainText.opacity(p.status.isEmpty ? 0.55 : 0.35))
                 .lineLimit(1)
             if !p.newName.isEmpty && p.status.isEmpty {
                 Image(systemName: "arrow.right")
-                    .font(.system(size: 10))
+                    .font(.app(size: 10))
                     .foregroundStyle(theme.mainText.opacity(0.35))
                 Text(p.newName)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.app(size: 13, weight: .medium))
                     .foregroundStyle(theme.mainText)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
             if !p.status.isEmpty {
                 Text("✕ \(p.status)")
-                    .font(.system(size: 12))
+                    .font(.app(size: 12))
                     .foregroundStyle(.orange)
                     .lineLimit(1)
             }

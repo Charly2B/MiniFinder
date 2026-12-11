@@ -290,7 +290,7 @@ struct PosterSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Affiches").font(.headline)
+            Text("Affiches").font(.app(size: 13, weight: .semibold))
             SecureField("Clé API ou token TMDB", text: $tmdbCredential)
                 .textFieldStyle(.roundedBorder)
                 .onChange(of: tmdbCredential) { _, newValue in

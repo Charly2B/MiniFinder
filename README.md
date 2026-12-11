@@ -1,24 +1,28 @@
 # MiniFinder
 
-Explorateur de fichiers pour macOS, écrit en SwiftUI : navigation en colonnes, deux panneaux côte à côte, accès direct aux NAS (SMB), renommage en lot et sauvegardes Time Machine.
+Explorateur de fichiers pour macOS, écrit en SwiftUI : navigation en colonnes, deux panneaux côte à côte, 5 styles d'interface, fiches des séries et films, accès direct aux NAS (SMB), renommage en lot et sauvegardes Time Machine.
 
 Projet perso : je crée mes propres applications pour me simplifier la vie.
 
 ## Vidéo de présentation
 
-https://github.com/user-attachments/assets/4829a6d3-d25b-4812-a4af-3e9d62515fda
+https://github.com/user-attachments/assets/5da81ee4-7ff4-4b98-9a1a-23af34165a1e
 
-Aussi sur YouTube : https://youtu.be/oE87mwVZvPg et sur Instagram : https://www.instagram.com/reel/DgCXoYQiIac/
+Aussi sur YouTube : https://youtu.be/htKH6WkX6-A et sur Instagram : https://www.instagram.com/reel/Dg0GkMOCDX0/
+
+Première version de la vidéo (novembre 2026) : https://youtu.be/oE87mwVZvPg
 
 ## Ce que fait l'app
 
-- **Deux panneaux côte à côte**, chacun avec sa barre latérale, ses colonnes et sa barre d'état ; une poignée règle leur largeur.
-- **Navigation en colonnes** : titre et filtre par colonne, chemin cliquable, nombre d'éléments, sélection et espace libre.
-- **Barre latérale réordonnable** : raccourcis, favoris, disques, NAS. En haut : apps favorites et recherche dans tout le Mac (Spotlight).
+- **Deux panneaux de même largeur**, chacun avec sa barre latérale, ses colonnes et sa barre d'état : l'axe reste toujours au milieu. Un bouton ou **⌥⌘2** masque le second panneau, et la fenêtre se resserre.
+- **Navigation en colonnes** : titre et filtre par colonne, chemin cliquable, nombre d'éléments, sélection et espace libre. Une ligne sur deux est légèrement teintée (teinte adaptée au fond).
+- **Barre latérale réordonnable** : raccourcis, favoris, disques, NAS, sous des titres encadrés, avec des icônes au trait et une ligne sur deux teintée. **Apps favorites dans la barre de titre**, sur toute la largeur de la fenêtre, et recherche dans tout le Mac (Spotlight).
+- **5 styles d'interface** : Cinémathèque, Salle de projection, Pellicule, Cabinet de noyer, Art déco (textures, bordures et titres propres à chacun, boutons en laiton gravé).
 - **Aperçu** du fichier sélectionné. Pour un film ou un épisode : affiche, résumé, note, genres et distribution (base TMDB, clé personnelle à saisir).
+- **Infos de l'épisode** dans la fiche : date d'ajout, taille, et résolution lue directement dans le fichier (en-tête des MKV), même sur un NAS.
 - **Fiche des séries et des films** dans la colonne même : fichiers en haut, fiche posée en bas. La fiche se réduit si la liste s'allonge, la liste ne défile qu'en dernier recours. Un clic sur un épisode le sélectionne sans ouvrir de colonne en plus (double-clic = lecture). Série ou film reconnu d'après le contenu du dossier, pas son nom.
 - **Saisons** dépliées dans la colonne de la série (clic sur « Saison 01 »), et bouton **Ranger par saison** quand des épisodes de plusieurs saisons sont en vrac : dossiers « Saison XX » créés, épisodes et sous-titres déplacés, ⌘Z annule.
-- **Colonnes stables** : chaque panneau prend la largeur de son contenu ; seul le bord droit de la fenêtre bouge (il s'écarte quand une colonne s'ouvre, se resserre au retour en arrière), la colonne ouverte ne glisse plus et aucun vide ne reste.
+- **Colonnes stables** : la fenêtre prend la largeur du contenu ; seul le bord droit bouge (il s'écarte quand une colonne s'ouvre, se resserre au retour en arrière), la colonne ouverte ne glisse plus et aucun vide ne reste.
 - **Copie par glisser** d'un panneau à l'autre : progression, vitesse, temps restant, Pause / Reprendre / Stop, file d'attente. Le Mac ne se met pas en veille pendant la copie.
 - **Conflits de noms** : Remplacer, Ignorer ou Garder les 2, avec tailles et dates, et « appliquer à tous les conflits ».
 - **⌘Z** annule déplacement, copie, renommage et mise à la corbeille, même après relance de l'app (historique de 20 opérations sur 24 h).

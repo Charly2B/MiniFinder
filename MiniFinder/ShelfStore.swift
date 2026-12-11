@@ -53,7 +53,7 @@ struct ShelfView: View {
         VStack(alignment: .leading, spacing: 6) {
             if shelf.urls.isEmpty {
                 Text("Glisse des fichiers ici")
-                    .font(.system(size: 11))
+                    .font(.app(size: 11))
                     .foregroundStyle(theme.sidebarText.opacity(0.35))
                     .frame(maxWidth: .infinity, minHeight: 36)
             } else {
@@ -65,7 +65,7 @@ struct ShelfView: View {
                                 .aspectRatio(contentMode: .fit)
                                 .frame(width: CGFloat(iconSize), height: CGFloat(iconSize))
                             Text(url.lastPathComponent)
-                                .font(.system(size: 9))
+                                .font(.app(size: 9))
                                 .lineLimit(1)
                                 .frame(maxWidth: 58)
                         }
@@ -82,7 +82,7 @@ struct ShelfView: View {
                 onCopy(shelf.urls)
             } label: {
                 Label("Copier ici", systemImage: "arrow.down.doc")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.app(size: 11, weight: .medium))
             }
             .buttonStyle(.bordered)
             .controlSize(.small)

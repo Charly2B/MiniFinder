@@ -30,14 +30,14 @@ struct DiskUsageView: View {
                     .buttonStyle(.plain)
                     .disabled(stack.isEmpty)
                 Text(current.lastPathComponent)
-                    .font(.headline)
+                    .font(.app(size: 13, weight: .semibold))
                     .lineLimit(1)
                 Spacer()
                 if isLoading {
                     ProgressView().controlSize(.small)
                 } else {
                     Text(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))
-                        .font(.subheadline)
+                        .font(.app(size: 11))
                         .foregroundStyle(theme.mainText.opacity(0.7))
                 }
             }
@@ -81,12 +81,12 @@ struct DiskUsageView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
                         Text(entry.url.lastPathComponent)
-                            .font(.system(size: 12))
+                            .font(.app(size: 12))
                             .foregroundStyle(theme.mainText)
                             .lineLimit(1)
                         Spacer()
                         Text(ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .font(.app(size: 11, weight: .medium).monospacedDigit())
                             .foregroundStyle(theme.mainText.opacity(0.8))
                     }
                     GeometryReader { geo in
@@ -103,7 +103,7 @@ struct DiskUsageView: View {
                 }
                 if entry.isDirectory {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 9))
+                        .font(.app(size: 9))
                         .foregroundStyle(theme.mainText.opacity(0.4))
                 }
             }

@@ -67,7 +67,7 @@ struct ShareListView: View {
             header
             if let message = session.credentialSaveError {
                 Text(message)
-                    .font(.callout)
+                    .font(.app(size: 12))
                     .foregroundStyle(theme.mainText.opacity(0.7))
                     .padding(10)
             }
@@ -96,7 +96,7 @@ struct ShareListView: View {
         case .idle, .loading:
             VStack(spacing: 12) {
                 ProgressView()
-                Text("Connexion…").foregroundStyle(theme.mainText.opacity(0.7)).font(.callout)
+                Text("Connexion…").foregroundStyle(theme.mainText.opacity(0.7)).font(.app(size: 12))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
@@ -116,8 +116,10 @@ struct ShareListView: View {
                     }
             } else {
                 let ordered = arranged(shares)
+                // Bandes alternées comme les colonnes (`RowStripes`), sans les traits de séparation.
+                let stripe = Color(nsColor: RowStripes.color(forBackgroundHex: theme.hexValue(for: .col0)))
                 List {
-                    ForEach(ordered) { share in
+                    ForEach(Array(ordered.enumerated()), id: \.element.id) { index, share in
                         HStack {
                             // Pastille : verte = monté, rond vide = non monté.
                             Circle()
@@ -132,7 +134,7 @@ struct ShareListView: View {
                             Spacer()
                             if !share.isMounted {
                                 Image(systemName: "chevron.right")
-                                    .font(.caption2)
+                                    .font(.app(size: 10))
                                     .foregroundStyle(.white)
                             }
                         }
@@ -153,6 +155,8 @@ struct ShareListView: View {
                                 withAnimation(.easeInOut(duration: 0.15)) { shareOrder = names }
                                 UserDefaults.standard.set(names, forKey: shareOrderKey)
                             }))
+                        .listRowBackground(index.isMultiple(of: 2) ? stripe : Color.clear)
+                        .listRowSeparator(.hidden)
                     }
                 }
                 .listStyle(.inset)
@@ -164,8 +168,8 @@ struct ShareListView: View {
 
         case .error(let msg):
             VStack(spacing: 12) {
-                Image(systemName: "network.slash").font(.system(size: 32)).foregroundStyle(.orange)
-                Text(msg).font(.callout).foregroundStyle(theme.mainText).multilineTextAlignment(.center)
+                Image(systemName: "network.slash").font(.app(size: 32)).foregroundStyle(.orange)
+                Text(msg).font(.app(size: 12)).foregroundStyle(theme.mainText).multilineTextAlignment(.center)
                 Button("Réessayer") { session.retry() }.buttonStyle(.borderedProminent)
             }
             .padding(24)
@@ -184,11 +188,11 @@ struct ShareListView: View {
 
     private func loginForm(error: String?) -> some View {
         VStack(spacing: 14) {
-            Image(systemName: "lock.shield").font(.system(size: 36)).foregroundStyle(.blue)
-            Text(hostDisplayName).font(.headline).foregroundStyle(theme.mainText)
+            Image(systemName: "lock.shield").font(.app(size: 36)).foregroundStyle(.blue)
+            Text(hostDisplayName).font(.app(size: 13, weight: .semibold)).foregroundStyle(theme.mainText)
 
             if let err = error {
-                Text(err).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center)
+                Text(err).font(.app(size: 10)).foregroundStyle(.red).multilineTextAlignment(.center)
             }
 
             VStack(spacing: 8) {
@@ -198,7 +202,7 @@ struct ShareListView: View {
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { login() }
                 Toggle("Mémoriser", isOn: $remember)
-                    .font(.caption)
+                    .font(.app(size: 10))
                     .foregroundStyle(theme.mainText)
             }
             .frame(width: 200)
@@ -243,7 +247,7 @@ struct ShareListView: View {
             Image(systemName: "display").foregroundStyle(theme.mainText)
             Text(hostDisplayName).foregroundStyle(theme.mainText).lineLimit(1)
             Spacer()
-            Text("SMB").font(.caption2).foregroundStyle(theme.mainText.opacity(0.4))
+            Text("SMB").font(.app(size: 10)).foregroundStyle(theme.mainText.opacity(0.4))
                 .padding(.horizontal, 5).padding(.vertical, 2)
                 .background(Capsule().fill(theme.mainText.opacity(0.1)))
             Button { nasRootURL = nil; session.retry() } label: {

@@ -18,7 +18,7 @@ struct FolderCompareView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Comparer les dossiers").font(.headline)
+                Text("Comparer les dossiers").font(.app(size: 13, weight: .semibold))
                 Spacer()
                 if isLoading { ProgressView().controlSize(.small) }
             }
@@ -71,11 +71,11 @@ struct FolderCompareView: View {
     private func tag(_ letter: String, _ name: String) -> some View {
         HStack(spacing: 5) {
             Text(letter)
-                .font(.caption2.bold())
+                .font(.app(size: 10, weight: .bold))
                 .padding(.horizontal, 5).padding(.vertical, 1)
                 .background(theme.mainText.opacity(0.1))
                 .clipShape(Capsule())
-            Text(name).font(.system(size: 12)).foregroundStyle(theme.mainText).lineLimit(1)
+            Text(name).font(.app(size: 12)).foregroundStyle(theme.mainText).lineLimit(1)
         }
     }
 
@@ -84,13 +84,13 @@ struct FolderCompareView: View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.app(size: 11, weight: .semibold))
                     .foregroundStyle(theme.mainText.opacity(0.55))
                     .padding(.horizontal, 16).padding(.vertical, 6)
                 ForEach(items, id: \.self) { item in
                     HStack(spacing: 8) {
-                        Image(systemName: icon).font(.system(size: 11)).foregroundStyle(color)
-                        Text(item).font(.system(size: 12)).foregroundStyle(theme.mainText).lineLimit(1)
+                        Image(systemName: icon).font(.app(size: 11)).foregroundStyle(color)
+                        Text(item).font(.app(size: 12)).foregroundStyle(theme.mainText).lineLimit(1)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 18).padding(.vertical, 3)

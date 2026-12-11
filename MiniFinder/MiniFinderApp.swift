@@ -21,8 +21,11 @@ struct MiniFinderApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(theme)
+                .font(.app(size: 13))
                 .accentColor(Color(hex: "#D4954A"))
         }
+        // Barre de titre masquée : la rangée des favoris la remplace (ContentView).
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1600, height: 850)
         .windowResizability(.contentMinSize)
 

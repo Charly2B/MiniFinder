@@ -3,6 +3,9 @@ import AppKit
 import UniformTypeIdentifiers
 
 struct SidebarView: View {
+    /// Dossiers dépliés de l'arbre (volumes, raccourcis, partages NAS montés).
+    @ObservedObject private var tree = SidebarTreeStore.shared
+    @Environment(\.sidebarTreeScope) private var scope
     private enum MovableSection: String, CaseIterable, Identifiable {
         case favorites, shortcuts, volumes
         var id: String { rawValue }
@@ -63,8 +66,22 @@ struct SidebarView: View {
     }
 
     @State private var isDropTargetSidebar: Bool = false
-    @ObservedObject private var iconStore = FolderIconStore.shared
-    @State private var iconPickerPath: String? = nil
+    @State private var hostWindow: NSWindow?
+    @State private var heightFitterID = UUID()
+    @State private var hostProbe: NSView?
+
+    /// Bandes alternées (`RowStripes`) : teinte lisible sur le fond de la barre latérale.
+    private var stripeColor: Color { Color(nsColor: RowStripes.color(forBackgroundHex: theme.hexValue(for: .sidebarBg))) }
+
+    private func fitWindowHeight() {
+        guard tree.toggledRecently, let probe = hostProbe, let window = probe.window,
+              let table = SidebarWindowHeightFitter.sidebarTable(near: probe),
+              let scroll = table.enclosingScrollView else { return }
+        let rows = table.numberOfRows
+        let content = (rows > 0 ? table.rect(ofRow: rows - 1).maxY : 0) + scroll.contentInsets.top + scroll.contentInsets.bottom
+        SidebarWindowHeightFitter.shared.report(contentHeight: content, visibleHeight: scroll.contentView.bounds.height,
+                                                from: heightFitterID, in: window)
+    }
 
     // MARK: - Body
 
@@ -84,16 +101,26 @@ struct SidebarView: View {
                     if orderedNAS.isEmpty {
                         Text("Aucun NAS détecté")
                             .foregroundStyle(theme.sidebarText.opacity(0.35))
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.app(size: 11, design: .monospaced))
                             .padding(.vertical, 4)
                     } else {
-                        ForEach(orderedNAS, id: \.id) { nas in nasRow(nas) }
+                        // Une ligne de liste par NAS : parité donnée par le rang.
+                        ForEach(Array(orderedNAS.enumerated()), id: \.element.id) { index, nas in
+                            nasRow(nas).stripedRows(stripeColor, firstTinted: index.isMultiple(of: 2))
+                        }
                     }
-                } header: { sidebarSectionHeader("NAS") }
+                } header: { framedHeader(sidebarSectionHeader("NAS")) }
 
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            // Arbre déplié qui ne tient plus : la fenêtre grandit (et revient en repliant).
+            // Mesure sur les lignes réelles de la colonne de gauche : la liste remplit toujours la
+            // hauteur visible, sa taille de contenu ne baisse donc jamais au repliage.
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in fitWindowHeight() }
+            .onChange(of: tree.expanded) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { fitWindowHeight() } }
+            .background(WindowReader { hostProbe = $0; hostWindow = $0.window })
+            .onDisappear { SidebarWindowHeightFitter.shared.forget(heightFitterID, in: hostWindow) }
             .background {
                 ThemeSurfaceBackground(theme: theme, key: .sidebarBg)
             }
@@ -131,7 +158,7 @@ struct SidebarView: View {
                     .padding(6).allowsHitTesting(false)
                     .overlay(alignment: .bottom) {
                         Label("Ajouter aux raccourcis", systemImage: "plus.circle.fill")
-                            .font(.callout.weight(.medium))
+                            .font(.app(size: 12, weight: .medium))
                             .foregroundStyle(Color.accentColor)
                             .padding(.bottom, 14).allowsHitTesting(false)
                     }
@@ -157,36 +184,39 @@ struct SidebarView: View {
         case .favorites:
             VStack(alignment: .leading, spacing: 2) {
                 movableHeader(section)
-                ForEach(orderedFavorites, id: \.self) { item in favRow(item) }
+                ForEach(orderedFavorites, id: \.self) { item in favRow(item).stripeRow() }
             }
+            .stripedRows(stripeColor)
         case .shortcuts:
             VStack(alignment: .leading, spacing: 2) {
                 movableHeader(section)
                 if orderedCustomFolders.isEmpty {
                     Text("Glisse un dossier ici").foregroundStyle(theme.sidebarText.opacity(0.35))
-                        .font(.system(size: 11, design: .monospaced)).padding(.vertical, 4)
+                        .font(.app(size: 11, design: .monospaced)).padding(.vertical, 4)
                 } else {
                     ForEach(orderedCustomFolders, id: \.self) { path in customRow(path) }
                 }
             }
+            .stripedRows(stripeColor)
         case .volumes:
             VStack(alignment: .leading, spacing: 2) {
                 movableHeader(section)
                 if orderedVolumes.isEmpty {
                     Text("Aucun volume monté").foregroundStyle(theme.sidebarText.opacity(0.35))
-                        .font(.system(size: 11, design: .monospaced)).padding(.vertical, 4)
+                        .font(.app(size: 11, design: .monospaced)).padding(.vertical, 4)
                 } else {
                     ForEach(orderedVolumes, id: \.lastPathComponent) { url in volumeRow(url) }
                 }
             }
+            .stripedRows(stripeColor)
         }
     }
 
     private func movableHeader(_ section: MovableSection) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "line.3.horizontal").font(.system(size: 9)).foregroundStyle(.secondary)
+        framedHeader(HStack(spacing: 5) {
+            Image(systemName: "line.3.horizontal").font(.app(size: 9)).foregroundStyle(headerAccent.opacity(0.7))
             sidebarSectionHeader(section.title)
-        }
+        })
         .contentShape(Rectangle())
         .contextMenu {
             Button("Mettre en haut") {
@@ -230,13 +260,59 @@ struct SidebarView: View {
 
     // MARK: - Header de section
 
-    @ViewBuilder
+    /// Icônes au trait d'une seule teinte (maquette validée le 11/12/2026) : elles remplacent
+    /// les icônes colorées / personnalisées d'origine. Taille suivant le curseur de la barre.
+    static let lineIconColor = Color(hex: "#9FB4CF")
+
+    private func lineIcon(_ symbol: String) -> some View {
+        let scale = CGFloat(iconSize) / 22
+        return Image(systemName: symbol)
+            .font(.system(size: 15 * scale, weight: .regular))
+            .foregroundStyle(Self.lineIconColor)
+            .frame(width: 26 * scale, height: 24 * scale)
+    }
+
+    /// Dossier de la section Raccourcis : picto d'après son nom, dossier sinon.
+    static func folderSymbol(_ name: String) -> String {
+        let n = name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        if n.contains("download") { return "arrow.down.circle" }
+        if ["serie", "film", "movie", "video"].contains(where: n.contains) { return "film" }
+        if n == "tnt" || n.contains("tele") || n == "tv" { return "antenna.radiowaves.left.and.right" }
+        if n.contains("mac") { return "desktopcomputer" }
+        return "folder"
+    }
+
+    /// Volume : disque interne, sauvegarde, SSD/NVMe ou disque externe, d'après son nom
+    /// (pas de lecture disque pendant le rendu).
+    static func volumeSymbol(_ url: URL) -> String {
+        if url.path == "/" { return "internaldrive" }
+        let n = url.lastPathComponent.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        if ["sauvegarde", "backup", "time machine"].contains(where: n.contains) { return "clock.arrow.circlepath" }
+        if n.contains("nvme") || n.contains("ssd") { return "memorychip" }
+        return "externaldrive"
+    }
+
+    /// Couleur d'accent du style (dorée en Cinémathèque), sinon celle de la sélection.
+    private var headerAccent: Color { theme.activeStyle?.ficheAccent(default: theme.selection) ?? theme.selection }
+
     private func sidebarSectionHeader(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 10, weight: .semibold))
+            .font(.app(size: 10, weight: .semibold))
             .tracking(1.2)
-            .foregroundStyle(theme.sidebarText.opacity(0.44))
+            .foregroundStyle(headerAccent)
             .textCase(nil)
+    }
+
+    /// Titre de section en bandeau encadré pleine largeur (choix « A » du 11/12/2026) :
+    /// les titres ressortent entre les bandes alternées des entrées.
+    private func framedHeader(_ content: some View) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        return content
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(headerAccent.opacity(0.14), in: shape)
+            .overlay(shape.strokeBorder(headerAccent.opacity(0.55), lineWidth: 1))
             .padding(.top, 10)
             .padding(.bottom, 2)
     }
@@ -249,18 +325,18 @@ struct SidebarView: View {
                 Divider()
                 HStack(spacing: 8) {
                     Image(systemName: "photo.badge.minus")
-                        .font(.system(size: 11))
+                        .font(.app(size: 11))
                         .foregroundStyle(.secondary)
                     Slider(value: $iconSize, in: 18...48, step: 2)
                         .controlSize(.mini)
                     Image(systemName: "photo.badge.plus")
-                        .font(.system(size: 11))
+                        .font(.app(size: 11))
                         .foregroundStyle(.secondary)
                     Button {
                         iconSize = 28
                     } label: {
                         Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 10))
+                            .font(.app(size: 10))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
@@ -274,7 +350,7 @@ struct SidebarView: View {
                 Divider()
                 HStack(spacing: 8) {
                     Image(systemName: "textformat")
-                        .font(.system(size: 11))
+                        .font(.app(size: 11))
                         .foregroundStyle(.secondary)
                     Menu {
                         ForEach(Self.fontOptions, id: \.id) { opt in
@@ -294,10 +370,10 @@ struct SidebarView: View {
                         HStack(spacing: 4) {
                             Text(currentFontName)
                             Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9))
+                                .font(.app(size: 9))
                                 .foregroundStyle(.secondary)
                         }
-                        .font(.system(size: 11))
+                        .font(.app(size: 11))
                     }
                     .menuStyle(.borderlessButton)
                     Spacer()
@@ -314,7 +390,7 @@ struct SidebarView: View {
                     withAnimation(.spring(duration: 0.2)) { showSizeSlider.toggle() }
                 } label: {
                     Image(systemName: showSizeSlider ? "chevron.down.circle.fill" : "rectangle.3.group")
-                        .font(.system(size: 13))
+                        .font(.app(size: 13))
                         .foregroundStyle(showSizeSlider ? Color.accentColor : .secondary)
                 }
                 .buttonStyle(.plain)
@@ -331,19 +407,11 @@ struct SidebarView: View {
     // MARK: - favRow
 
     private func favRow(_ title: String) -> some View {
-        let key      = "fav:" + title
-        let fallback: FolderIcon = {
-            if let fav = Favorite(rawValue: title) {
-                return FolderIcon(symbol: fav.systemImage, colorHex: fav.iconColor.hexString, colorHex2: fav.iconColor2.hexString)
-            }
-            return FolderIcon(symbol: "folder.fill", colorHex: "#3B82F6", colorHex2: "#1D4ED8")
-        }()
         return Button {
             navigateToFavorite(title)
         } label: {
             HStack(spacing: 8) {
-                SmartSidebarIcon(path: key, fallbackIcon: fallback, size: 18)
-                    .frame(width: 22, height: 22)
+                lineIcon(Favorite(rawValue: title)?.lineSymbol ?? "folder")
                 Text(title)
                     .font(labelFont)
                     .foregroundStyle(theme.sidebarText)
@@ -352,16 +420,11 @@ struct SidebarView: View {
             .padding(.vertical, 2)
             .contextMenu {
                 reorderMenu(item: title, items: orderedFavorites, section: "favorites")
-                Button { iconPickerPath = key } label: { Label("Choisir une icône…", systemImage: "paintpalette") }
                 Divider()
                 Button("Retirer de la liste") { hide(title, in: "favorites") }
             }
         }
         .buttonStyle(.plain)
-        .sheet(item: Binding(
-            get: { iconPickerPath == key ? IdentifiablePath(path: key) : nil },
-            set: { if $0 == nil { iconPickerPath = nil } }
-        )) { ip in FolderIconPicker(itemKey: ip.path, itemLabel: title, store: iconStore) }
     }
 
     // MARK: - customRow
@@ -369,12 +432,14 @@ struct SidebarView: View {
     private func customRow(_ path: String) -> some View {
         let url  = URL(fileURLWithPath: path, isDirectory: true)
         let name = url.lastPathComponent.isEmpty ? path : url.lastPathComponent
-        let fi   = iconStore.icon(for: path)
-        return Button {
+        return VStack(alignment: .leading, spacing: 1) {
+          HStack(spacing: 2) {
+            SidebarDisclosure(expanded: tree.isExpanded(scope + SidebarTreeStore.key(url)), color: theme.sidebarText) { tree.toggle(scope + SidebarTreeStore.key(url)) }
+            Button {
             clearRight(); rootURL = url.normalized; mode = .filesystem
         } label: {
             HStack(spacing: 8) {
-                SmartSidebarIcon(path: path, fallbackIcon: fi, size: 22).frame(width: 26, height: 26).scaleEffect(CGFloat(iconSize) / 22, anchor: .center).frame(width: 26, height: 26)
+                lineIcon(Self.folderSymbol(name))
                 Text(name)
                     .font(labelFont)
                     .foregroundStyle(theme.sidebarText)
@@ -384,28 +449,29 @@ struct SidebarView: View {
             .padding(.vertical, 2)
             .contextMenu {
                 reorderMenu(item: path, items: orderedCustomFolders, section: "custom")
-                Button { iconPickerPath = path } label: { Label("Choisir une icône…", systemImage: "paintpalette") }
                 Divider()
                 Button("Retirer de la liste") { hide(path, in: "custom") }
             }
         }
         .buttonStyle(.plain)
-        .sheet(item: Binding(
-            get: { iconPickerPath == path ? IdentifiablePath(path: path) : nil },
-            set: { if $0 == nil { iconPickerPath = nil } }
-        )) { ip in FolderIconPicker(itemKey: ip.path, itemLabel: name, store: iconStore) }
+          }
+          .stripeRow()
+          SidebarSubtree(url: url, depth: 1, textColor: theme.sidebarText, font: labelFont, onOpen: openInColumns)
+        }
     }
 
     // MARK: - volumeRow
 
     private func volumeRow(_ url: URL) -> some View {
         let name = url.path == "/" ? "Macintosh HD" : url.lastPathComponent
-        let fi   = iconStore.icon(for: "vol:" + name)
-        return Button {
+        return VStack(alignment: .leading, spacing: 1) {
+          HStack(spacing: 2) {
+            SidebarDisclosure(expanded: tree.isExpanded(scope + SidebarTreeStore.key(url)), color: theme.sidebarText) { tree.toggle(scope + SidebarTreeStore.key(url)) }
+            Button {
             clearRight(); rootURL = url.normalized; mode = .filesystem
         } label: {
             HStack(spacing: 8) {
-                SmartSidebarIcon(path: url.path, fallbackIcon: fi, size: 28).frame(width: 32, height: 32).scaleEffect(CGFloat(iconSize) / 28, anchor: .center).frame(width: 32, height: 32)
+                lineIcon(Self.volumeSymbol(url))
                 Text(name)
                     .font(labelFont)
                     .foregroundStyle(theme.sidebarText)
@@ -415,16 +481,15 @@ struct SidebarView: View {
             .padding(.vertical, 2)
             .contextMenu {
                 reorderMenu(item: name, items: orderedVolumes.map(\.lastPathComponent), section: "volumes")
-                Button { iconPickerPath = "vol:" + name } label: { Label("Choisir une icône…", systemImage: "paintpalette") }
                 Divider()
                 Button("Retirer de la liste") { setVolumeSelected(false, name: name) }
             }
         }
         .buttonStyle(.plain)
-        .sheet(item: Binding(
-            get: { iconPickerPath == "vol:" + name ? IdentifiablePath(path: "vol:" + name) : nil },
-            set: { if $0 == nil { iconPickerPath = nil } }
-        )) { ip in FolderIconPicker(itemKey: ip.path, itemLabel: name, store: iconStore) }
+          }
+          .stripeRow()
+          SidebarSubtree(url: url, depth: 1, textColor: theme.sidebarText, font: labelFont, onOpen: openInColumns)
+        }
     }
 
     // MARK: - nasRow
@@ -432,13 +497,15 @@ struct SidebarView: View {
     private func nasRow(_ nas: DiscoveredNAS) -> some View {
         let host = hostFor(nas)
         let key  = "nas:" + host.lowercased()
-        let fi   = iconStore.icon(for: key)
-        return Button {
+        return VStack(alignment: .leading, spacing: 1) {
+          HStack(spacing: 2) {
+            SidebarDisclosure(expanded: tree.isExpanded(scope + key), color: theme.sidebarText) { tree.toggle(scope + key) }
+            Button {
             nasRootURL = nil; nasResetToken = UUID()
             mode = .nasShares(hostDisplayName: nas.name, host: hostFor(nas))
         } label: {
             HStack(spacing: 8) {
-                SmartSidebarIcon(path: key, fallbackIcon: fi, size: 28).frame(width: 32, height: 32).scaleEffect(CGFloat(iconSize) / 28, anchor: .center).frame(width: 32, height: 32)
+                lineIcon("server.rack")
                 Text(nas.name)
                     .font(labelFont)
                     .foregroundStyle(theme.sidebarText)
@@ -448,16 +515,15 @@ struct SidebarView: View {
             .padding(.vertical, 2)
             .contextMenu {
                 reorderMenu(item: host.lowercased(), items: orderedNAS.map { hostFor($0).lowercased() }, section: "nas")
-                Button { iconPickerPath = key } label: { Label("Choisir une icône…", systemImage: "paintpalette") }
                 Divider()
                 Button("Retirer de la liste") { hide(host.lowercased(), in: "nas") }
             }
         }
         .buttonStyle(.plain)
-        .sheet(item: Binding(
-            get: { iconPickerPath == key ? IdentifiablePath(path: key) : nil },
-            set: { if $0 == nil { iconPickerPath = nil } }
-        )) { ip in FolderIconPicker(itemKey: ip.path, itemLabel: nas.name, store: iconStore) }
+          }
+          .stripeRow()
+          SidebarNASShares(host: host, textColor: theme.sidebarText, font: labelFont, onOpen: openInColumns)
+        }
     }
 
     // MARK: - Navigate
@@ -514,34 +580,14 @@ struct SidebarView: View {
         case pictures = "Pictures", music = "Music", movies = "Movies", network = "Réseau"
         case trash = "Corbeille"
 
-        var systemImage: String {
+        /// Picto au trait de la barre latérale.
+        var lineSymbol: String {
             switch self {
-            case .home: return "house.fill"; case .applications: return "square.grid.3x3.fill"
-            case .allApps: return "square.grid.3x3.fill"; case .desktop: return "desktopcomputer"
-            case .documents: return "doc.richtext.fill"; case .downloads: return "arrow.down.circle.fill"
-            case .pictures: return "photo.stack.fill"; case .music: return "music.note.house.fill"
-            case .movies: return "popcorn.fill"; case .network: return "network.badge.shield.half.filled"
-            case .trash: return "trash.fill"
-            }
-        }
-        var iconColor: Color {
-            switch self {
-            case .home: return Color(hex: "#3B82F6"); case .applications: return Color(hex: "#8B5CF6")
-            case .allApps: return Color(hex: "#6366F1"); case .desktop: return Color(hex: "#0EA5E9")
-            case .documents: return Color(hex: "#F59E0B"); case .downloads: return Color(hex: "#22C55E")
-            case .pictures: return Color(hex: "#F97316"); case .music: return Color(hex: "#EC4899")
-            case .movies: return Color(hex: "#EF4444"); case .network: return Color(hex: "#14B8A6")
-            case .trash: return Color(hex: "#71717A")
-            }
-        }
-        var iconColor2: Color {
-            switch self {
-            case .home: return Color(hex: "#1D4ED8"); case .applications: return Color(hex: "#6D28D9")
-            case .allApps: return Color(hex: "#4338CA"); case .desktop: return Color(hex: "#0369A1")
-            case .documents: return Color(hex: "#B45309"); case .downloads: return Color(hex: "#15803D")
-            case .pictures: return Color(hex: "#C2410C"); case .music: return Color(hex: "#BE185D")
-            case .movies: return Color(hex: "#B91C1C"); case .network: return Color(hex: "#0D9488")
-            case .trash: return Color(hex: "#3F3F46")
+            case .home: return "house"; case .applications, .allApps: return "square.grid.2x2"
+            case .desktop: return "desktopcomputer"; case .documents: return "doc"
+            case .downloads: return "arrow.down.circle"; case .pictures: return "photo"
+            case .music: return "music.note"; case .movies: return "film"
+            case .network: return "network"; case .trash: return "trash"
             }
         }
     }
@@ -634,7 +680,7 @@ struct SidebarView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Volumes à afficher")
-                    .font(.headline)
+                    .font(.app(size: 13, weight: .semibold))
                     .padding(.bottom, 4)
                 if names.isEmpty {
                     Text("Aucun volume disponible")
@@ -649,7 +695,7 @@ struct SidebarView: View {
                             Text(name)
                             if !mountedNames.contains(name) {
                                 Text("Non monté")
-                                    .font(.caption)
+                                    .font(.app(size: 10))
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -683,6 +729,11 @@ struct SidebarView: View {
     // MARK: - Helpers
 
     private func clearRight() { nasRootURL = nil }
+
+    /// Dossier choisi dans l'arbre de la barre latérale : ouvert dans les colonnes.
+    private func openInColumns(_ url: URL) {
+        clearRight(); rootURL = url.normalized; mode = .filesystem
+    }
 
     private func hostFor(_ nas: DiscoveredNAS) -> String {
         nas.connectionHost

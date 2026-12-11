@@ -82,6 +82,11 @@ final class BrowserPaneState: ObservableObject {
 
 // MARK: - Routage et préférences du panneau
 
+struct SeriesMove: Equatable {
+    let episode: URL
+    let folder: URL
+}
+
 struct BrowserPaneContext {
     static let notificationKey = "browserPaneID"
     static let legacy = BrowserPaneContext()
@@ -97,6 +102,9 @@ struct BrowserPaneContext {
     var reportContentWidth: (CGFloat?, UUID) -> Void = { _, _ in }
     /// La fenêtre à deux panneaux s'agrandit vers la droite quand ce panneau manque de place.
     var growsWindow = false
+    var openSeriesOnRight: ((URL) async -> Bool)? = nil
+    var seriesMove: SeriesMove? = nil
+    var consumeSeriesMove: ((SeriesMove) -> Bool)? = nil
 
     var allowsWindowResize: Bool { namespace == nil }
 
