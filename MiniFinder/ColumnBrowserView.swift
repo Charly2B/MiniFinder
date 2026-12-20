@@ -52,10 +52,13 @@ struct ColumnBrowserView: View {
     @Binding var shouldRestoreNavigation: Bool
     private let restoresSavedColumns: Bool
 
+    @Binding private var requestedFile: URL?
+
     init(rootURL: Binding<URL>, shouldRestoreNavigation: Binding<Bool> = .constant(false),
-         restoresSavedColumns: Bool = true) {
+         restoresSavedColumns: Bool = true, requestedFile: Binding<URL?> = .constant(nil)) {
         _rootURL = rootURL
         _shouldRestoreNavigation = shouldRestoreNavigation
+        _requestedFile = requestedFile
         self.restoresSavedColumns = restoresSavedColumns
     }
 
@@ -101,8 +104,7 @@ struct ColumnBrowserView: View {
     @State private var statusItemCountValue: Int? = nil
     @State private var selectionSizeText: String = ""
     @State private var freeSpaceText: String = ""
-    @State private var showGoToFolder: Bool = false
-    @State private var goToFolderText: String = ""
+    @State private var revealedFile: URL?
     @State private var showRenameMedia = false
     @State private var renameMediaTargets: [URL] = []
     @State private var showBatchRename = false
@@ -138,7 +140,6 @@ struct ColumnBrowserView: View {
             .sheet(isPresented: $showCompare) { compareSheet }
             .sheet(isPresented: $showRenameMedia) { renameMediaSheet }
             .sheet(isPresented: $showBatchRename) { batchRenameSheet }
-            .sheet(isPresented: $showGoToFolder) { goToFolderSheet }
     }
 
     private var lifecycleView: some View {
@@ -162,7 +163,13 @@ struct ColumnBrowserView: View {
         }
         .erased()
         .onChange(of: refreshToken) { _, _ in recomputeItemCount() }
-        .onAppear { isBrowserVisible = true; initializeView(); reportContentWidth() }
+        .onAppear {
+            isBrowserVisible = true
+            revealRequestedFile()
+            initializeView()
+            reportContentWidth()
+        }
+        .onChange(of: requestedFile) { revealRequestedFile() }
         .onChange(of: pane.widthGeneration) { _, _ in reportContentWidth() }
         .onChange(of: rootURL) { _, newURL in
             if case .directory(let current) = columns.first {
@@ -198,6 +205,20 @@ struct ColumnBrowserView: View {
             guard let mutation = notification.object as? FileSystemMutation else { return }
             applyFileSystemMutation(mutation)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .sidebarWillEjectVolumes)) { notification in
+            guard let urls = notification.object as? [URL] else { return }
+            applyFileSystemMutation(FileSystemMutation(directories: [], removed: urls))
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { notification in
+            guard let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            applyFileSystemMutation(FileSystemMutation(directories: [url.deletingLastPathComponent()], removed: [url]))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .directoryContentsChanged)) { notification in
+            guard let changed = notification.object as? URL,
+                  let i = activeDirectoryIndex, case .directory(let dir) = columns[i],
+                  dir.normalized.path == changed.normalized.path else { return }
+            recomputeItemCount()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .sortChanged)) { notification in
             guard let sort = notification.object as? SortStore, sort === pane.sortStore else { return }
             sortToken = UUID()
@@ -206,11 +227,6 @@ struct ColumnBrowserView: View {
 
     private var contentView: some View {
         refreshingView
-        .onReceive(NotificationCenter.default.publisher(for: .goToFolder)) { notification in
-            guard pane.accepts(notification) else { return }
-            handleGoToFolderNotification()
-        }
-        .erased()
         .onReceive(NotificationCenter.default.publisher(for: .renameMediaRequested)) { notif in
             guard pane.accepts(notif) else { return }
             handleRenameMediaNotification(notif)
@@ -516,11 +532,6 @@ struct ColumnBrowserView: View {
             .eraseToAnyPublisher()
     }
 
-    private func handleGoToFolderNotification() {
-        goToFolderText = ""
-        showGoToFolder = true
-    }
-
     private func handleRenameMediaNotification(_ notification: Notification) {
         let videos = expandToVideoFiles((notification.userInfo?["urls"] as? [URL]) ?? [])
         guard !videos.isEmpty else { NSSound.beep(); return }
@@ -561,13 +572,6 @@ struct ColumnBrowserView: View {
     private var renameMediaSheet: some View {
         MediaRenameView(files: renameMediaTargets, onDone: { refreshToken = UUID() })
             .environmentObject(theme)
-    }
-
-    private var goToFolderSheet: some View {
-        GoToFolderSheet(initialText: goToFolderText, onGo: { path in
-            showGoToFolder = false
-            goToFolder(path)
-        }, onCancel: { showGoToFolder = false })
     }
 
     private var batchRenameSheet: some View {
@@ -745,7 +749,8 @@ struct ColumnBrowserView: View {
             onContentHeight: { h in
                 if isSourceColumn(dir, at: index) { rowsHeights[pathKey] = h }
             },
-            expandsSubfolders: mediaFolders.contains(pathKey)
+            expandsSubfolders: mediaFolders.contains(pathKey),
+            revealedFile: index == 0 ? revealedFile : nil
             )
             .modifier(MediaFolderLayout(folder: dir, enabled: mediaFolders.contains(pathKey),
                                         rowsHeight: rowsHeights[pathKey], refreshToken: refreshToken,
@@ -879,16 +884,6 @@ struct ColumnBrowserView: View {
         postNavigateState()
     }
 
-    /// « Aller au dossier » (⌘⇧G) : navigue le navigateur vers le chemin saisi.
-    private func goToFolder(_ path: String) {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let expanded = (trimmed as NSString).expandingTildeInPath
-        let url = URL(fileURLWithPath: expanded)
-        guard url.isBrowsableDirectory else { NSSound.beep(); return }
-        rootURL = url.normalized
-    }
-
     /// Étend une sélection en fichiers vidéo (les dossiers donnent leurs vidéos directes).
     private func expandToVideoFiles(_ urls: [URL]) -> [URL] {
         var result: [URL] = []
@@ -957,7 +952,23 @@ struct ColumnBrowserView: View {
     // ── Navigation ────────────────────────────────────────────────────────────
 
 
+    private func revealRequestedFile() {
+        guard let file = requestedFile,
+              file.deletingLastPathComponent().path == rootURL.path else { return }
+        requestedFile = nil
+        resetColumns()
+        let key = rootURL.normalized.path
+        filterByPath[key] = nil
+        savedFilterByPath[key] = nil
+        revealedFile = file
+        selectedByColumn[0] = file
+        focusColumn(0)
+        recomputeSelectionSize()
+        saveNavigationState()
+    }
+
     private func resetColumns() {
+        revealedFile = nil
         pendingOpen      = nil
         revealAnchorIndex = nil
         focusedColumnIndex = nil
@@ -3628,35 +3639,6 @@ private struct QuickLookPreview: NSViewRepresentable {
 }
 
 // MARK: - Rename sheet
-
-private struct GoToFolderSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var path: String
-    let onGo: (String) -> Void
-    let onCancel: () -> Void
-
-    init(initialText: String, onGo: @escaping (String) -> Void, onCancel: @escaping () -> Void) {
-        _path = State(initialValue: initialText)
-        self.onGo = onGo
-        self.onCancel = onCancel
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Aller au dossier").font(.app(size: 13, weight: .semibold))
-            TextField("/chemin/vers/le/dossier (ou ~/…)", text: $path)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 380)
-            HStack {
-                Spacer()
-                Button("Annuler") { onCancel(); dismiss() }
-                Button("Aller")   { onGo(path); dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(16)
-    }
-}
 
 private struct RenameSheet: View {
     @Environment(\.dismiss) private var dismiss

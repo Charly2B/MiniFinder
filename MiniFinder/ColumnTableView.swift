@@ -30,6 +30,7 @@ private final class MiniFinderTableRowView: NSTableRowView {
 /// - Largeur adaptive calculée à partir des noms de fichiers.
 struct ColumnTableView: NSViewRepresentable {
     @Environment(\.browserPane) private var pane
+    @Environment(\.navigationPath) private var navigationPath
     let directory: URL
     let refreshToken: UUID
     let sortToken: UUID          // change quand SortStore change → force re-tri
@@ -74,6 +75,7 @@ struct ColumnTableView: NSViewRepresentable {
     var onContentHeight: ((CGFloat) -> Void)? = nil
     /// Dossier de série : un clic sur un sous-dossier (saison) le déplie dans la colonne.
     var expandsSubfolders: Bool = false
+    var revealedFile: URL? = nil
 
     func makeCoordinator() -> Coordinator {
         let coordinator = Coordinator(
@@ -111,11 +113,15 @@ struct ColumnTableView: NSViewRepresentable {
         coordinator.filter = filter
         coordinator.onContentHeight = onContentHeight
         coordinator.expandsSubfolders = expandsSubfolders
+        coordinator.revealedFile = revealedFile
         return coordinator
     }
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
         coordinator.cancelSeriesLookup()
+        if let table = nsView.documentView as? KeyAwareTableView {
+            table.navigationPath?.unregister(table)
+        }
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -153,6 +159,15 @@ struct ColumnTableView: NSViewRepresentable {
         // Annuler/Rétablir en tête, mis à jour à l'ouverture (menuNeedsUpdate).
         let undoItem   = NSMenuItem(title: "Annuler", action: #selector(Coordinator.menuUndo(_:)), keyEquivalent: "")
         let redoItem   = NSMenuItem(title: "Rétablir", action: #selector(Coordinator.menuRedo(_:)), keyEquivalent: "")
+        let openWith = NSMenuItem(title: ContextMenuAction.openWith.title,
+                                  action: #selector(Coordinator.menuOpenWith(_:)), keyEquivalent: "")
+        let applications = NSMenu(title: openWith.title)
+        applications.autoenablesItems = false
+        applications.delegate = context.coordinator
+        applications.addItem(withTitle: "Autre…", action: #selector(Coordinator.menuOpenWith(_:)), keyEquivalent: "")
+            .target = context.coordinator
+        openWith.submenu = applications
+        menu.addItem(openWith)
         menu.addItem(undoItem)
         menu.addItem(redoItem)
         menu.addItem(NSMenuItem.separator())
@@ -200,11 +215,17 @@ struct ColumnTableView: NSViewRepresentable {
         context.coordinator.scrollView = scroll
         context.coordinator.applyColumnSizing()
         table.coordinator = context.coordinator   // pour keyDown
+        table.navigationPath = navigationPath
+        navigationPath?.register(table)
         context.coordinator.reload(directory: directory)
         return scroll
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
+        if let table = nsView.documentView as? KeyAwareTableView {
+            table.navigationPath = navigationPath
+            navigationPath?.register(table)
+        }
         let previousSeriesMove = context.coordinator.pane.seriesMove
         context.coordinator.pane = pane
         context.coordinator.theme = theme
@@ -235,7 +256,9 @@ struct ColumnTableView: NSViewRepresentable {
             context.coordinator.reloadAppearance()
         }
 
-        let needsReload = context.coordinator.directory != directory ||
+        let revealChanged = context.coordinator.revealedFile != revealedFile
+        context.coordinator.revealedFile = revealedFile
+        let needsReload = revealChanged || context.coordinator.directory != directory ||
                           context.coordinator.lastRefreshToken != refreshToken ||
                           context.coordinator.lastSortToken    != sortToken
         if needsReload {
@@ -265,7 +288,9 @@ struct ColumnTableView: NSViewRepresentable {
             if let tv = context.coordinator.tableView {
                 DispatchQueue.main.async {
                     tv.window?.makeFirstResponder(tv)
-                    if tv.selectedRow < 0, tv.numberOfRows > 0 {
+                    if tv.selectedRow >= 0 {
+                        tv.scrollRowToVisible(tv.selectedRow)
+                    } else if context.coordinator.selection == nil, tv.numberOfRows > 0 {
                         tv.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
                     }
                 }
@@ -281,6 +306,12 @@ struct ColumnTableView: NSViewRepresentable {
     /// ⌘⇧N nouveau dossier).
     final class KeyAwareTableView: NSTableView, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
         weak var coordinator: Coordinator?
+        weak var navigationPath: NavigationPathPresentation?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            navigationPath?.trackGeometry(of: self)
+        }
         /// Bandes alternées (`RowStripes`), teinte suivant le fond de la colonne.
         var stripeColor: NSColor? { didSet { needsDisplay = true } }
 
@@ -456,6 +487,7 @@ struct ColumnTableView: NSViewRepresentable {
         var directory: URL
         var theme: ThemeStore
         @Binding var selection: URL?
+        var revealedFile: URL?
 
         let onOpen: (URL) -> Void
         let onSelectionChanged: ([URL]) -> Void
@@ -605,12 +637,14 @@ struct ColumnTableView: NSViewRepresentable {
 
         /// Observe le dossier courant (modification, renommage, suppression)
         /// pour rafraîchir la table automatiquement — comme le Finder.
-        /// Désactivé sur les montages réseau (/Volumes) : le descripteur n'y
-        /// est pas fiable, on y garde le refresh manuel.
+        /// Actif sur tout volume local, disques externes de /Volumes compris
+        /// (USB, NVMe) : y tester le chemin « /Volumes » excluait ces disques et
+        /// un fichier déposé par une autre app n'apparaissait qu'en ressortant.
+        /// Désactivé sur les montages réseau (SMB) : le descripteur n'y est pas
+        /// fiable, on y garde le refresh manuel.
         func updateDirectoryWatch() {
             stopDirectoryWatch()
-            let comps = directory.pathComponents
-            guard comps.count >= 2 && comps[1] != "Volumes" else { return }
+            guard (try? directory.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == true else { return }
             let path = directory.path
             let fd = open(path, O_EVTONLY)
             guard fd >= 0 else { return }
@@ -637,6 +671,8 @@ struct ColumnTableView: NSViewRepresentable {
             let item = DispatchWorkItem { [weak self] in
                 guard let self, self.dirWatchSource != nil else { return }
                 self.reload(directory: self.directory)
+                // Le compteur « N éléments » de la barre d'état est calculé ailleurs.
+                NotificationCenter.default.post(name: .directoryContentsChanged, object: self.directory)
             }
             watchDebounce = item
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
@@ -701,6 +737,7 @@ struct ColumnTableView: NSViewRepresentable {
             updateDirectoryWatch()
             let dir = directory
             let showHidden = UserDefaults.standard.bool(forKey: Self.showHiddenKey)
+            let revealedFile = revealedFile
             let sort = sortingSnapshot()
             let sortField = sort.field
             let measure: @Sendable (String, CGFloat) -> CGFloat = measureText
@@ -721,6 +758,11 @@ struct ColumnTableView: NSViewRepresentable {
                 // (seul fichier non caché) reste réservé aux fichiers cachés.
                 if let backups = TimeMachineBackups.backups(in: dir) {
                     urls = showHidden ? backups + urls : backups
+                }
+                // Le chemin saisi peut désigner un fichier caché dans cette colonne.
+                if !showHidden, let revealedFile, !urls.contains(where: { $0.path == revealedFile.path }),
+                   FileTransferEngine.entryExists(at: revealedFile) {
+                    urls.append(revealedFile)
                 }
                 let sorted = sort.sort(urls)
                 let presentations = Self.preparePresentations(sorted, field: sortField, measure: measure)
@@ -838,6 +880,7 @@ struct ColumnTableView: NSViewRepresentable {
         }
 
         private func replaceRows(with updated: [URL]) {
+            defer { tableView?.navigationPath?.invalidate() }
             cancelSpringOpen()
             let selectedPaths = Set(selectedURLs.map(\.path))
             let previousAnchor = selection?.path
@@ -872,6 +915,7 @@ struct ColumnTableView: NSViewRepresentable {
                   !tableView.selectedRowIndexes.contains(index) else { return }
             withoutSelectionCallbacks {
                 tableView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+                tableView.scrollRowToVisible(index)
             }
         }
 
@@ -1397,6 +1441,8 @@ struct ColumnTableView: NSViewRepresentable {
 
         // MARK: Drag source — supporte la multi-sélection
 
+        private static let internalDragType = NSPasteboard.PasteboardType("com.remyj.MiniFinder.internalDrag")
+
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
             let url  = items[row]
             let item = NSPasteboardItem()
@@ -1405,7 +1451,7 @@ struct ColumnTableView: NSViewRepresentable {
             item.setString(url.absoluteString,        forType: NSPasteboard.PasteboardType("public.url"))
             // Marqueur interne : distingue un glisser MiniFinder d'un glisser
             // venu du Finder (pour lequel on ne doit jamais déplacer la source).
-            item.setData(Data(), forType: NSPasteboard.PasteboardType("com.remyj.MiniFinder.internalDrag"))
+            item.setData(Data(), forType: Self.internalDragType)
             return item
         }
 
@@ -1445,11 +1491,26 @@ struct ColumnTableView: NSViewRepresentable {
 
         // MARK: Drop destination
 
+        func fileDropOperation(for info: NSDraggingInfo) -> NSDragOperation {
+            guard info.draggingPasteboard.canReadItem(withDataConformingToTypes: [UTType.fileURL.identifier]) else {
+                return []
+            }
+            let offered = info.draggingSourceOperationMask
+            let internalDrag = info.draggingSource != nil &&
+                info.draggingPasteboard.availableType(from: [Self.internalDragType]) != nil
+            if internalDrag, offered.contains(.move), !NSEvent.modifierFlags.contains(.option) {
+                return .move
+            }
+            return offered.intersection(.copy)
+        }
+
         func tableView(_ tableView: NSTableView,
                        validateDrop info: NSDraggingInfo,
                        proposedRow row: Int,
                        proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-            guard info.draggingPasteboard.canReadItem(withDataConformingToTypes: [UTType.fileURL.identifier]) else {
+            let operation = fileDropOperation(for: info)
+            guard !operation.isEmpty else {
+                cancelSpringOpen()
                 return []
             }
             // Dépose « sur » une ligne seulement quand elle est un vrai dossier
@@ -1463,47 +1524,42 @@ struct ColumnTableView: NSViewRepresentable {
                 // Hors dossier : le compte à rebours en cours est annulé.
                 cancelSpringOpen()
             }
-            // .move : la décision copie/déplacement réelle est prise dans
-            // acceptDrop (masque modificateurs + comparaison de volumes).
-            return .move
+            return operation
         }
 
         func tableView(_ tableView: NSTableView,
                        acceptDrop info: NSDraggingInfo,
                        row: Int,
                        dropOperation: NSTableView.DropOperation) -> Bool {
-            let pb = info.draggingPasteboard
-            guard let objs = pb.readObjects(forClasses: [NSURL.self],
-                                            options: [.urlReadingFileURLsOnly: true]) as? [NSURL] else {
-                return false
-            }
-            let sources = objs.map { $0 as URL }
-            guard !sources.isEmpty else { return false }
-
-            var target = directory
-            if dropOperation == .on, row >= 0, row < items.count, items[row].isBrowsableDirectory {
-                target = items[row]
-            }
-            // Le dépôt se joue : plus de compte à rebours du ressort.
             cancelSpringOpen()
+            let target = dropOperation == .on && items.indices.contains(row) && items[row].isBrowsableDirectory
+                ? items[row] : directory
+            return acceptFileDrop(info, into: target)
+        }
 
-            // Glisser depuis MiniFinder = DÉPLACER, y compris entre volumes.
-            // ⌥ = copier. Un glisser venu du Finder reste une copie (sécurité :
-            // on ne doit jamais retirer un fichier que l'utilisateur n'a pas
-            // glissé depuis MiniFinder), tout comme une source non modifiable.
-            let internalDrag = pb.canReadItem(
-                withDataConformingToTypes: ["com.remyj.MiniFinder.internalDrag"])
-            let optionHeld = NSEvent.modifierFlags.contains(.option)
-            let sourceWritable = sources.allSatisfy {
+        private func draggedFileURLs(_ info: NSDraggingInfo) -> [URL] {
+            info.draggingPasteboard.readObjects(
+                forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        }
+
+        func acceptTrashDrop(_ info: NSDraggingInfo) -> Bool {
+            guard fileDropOperation(for: info) == .move else { return false }
+            let urls = draggedFileURLs(info)
+            guard !urls.isEmpty else { return false }
+            onDelete(urls)
+            return true
+        }
+
+        func acceptFileDrop(_ info: NSDraggingInfo, into target: URL) -> Bool {
+            let operation = fileDropOperation(for: info)
+            guard !operation.isEmpty else { return false }
+            let urls = draggedFileURLs(info)
+            guard !urls.isEmpty else { return false }
+            // Une source en lecture seule reste copiable.
+            let move = operation == .move && urls.allSatisfy {
                 FileManager.default.isWritableFile(atPath: $0.deletingLastPathComponent().path)
             }
-            let mode: FileClipboardMode
-            if !internalDrag || optionHeld || !sourceWritable {
-                mode = .copy
-            } else {
-                mode = .cut
-            }
-            onMove(sources, mode, target)
+            onMove(urls, move ? .cut : .copy, target)
             return true
         }
 
@@ -1527,6 +1583,36 @@ struct ColumnTableView: NSViewRepresentable {
             if sel.contains(clickedURL) { return sel }
             // Sinon, uniquement l'item sous le curseur
             return [clickedURL]
+        }
+
+        private func openWithParent(of menu: NSMenu?) -> NSMenuItem? {
+            guard let menu else { return nil }
+            return menu.supermenu?.items.first {
+                $0.submenu === menu && $0.action == #selector(menuOpenWith(_:))
+            }
+        }
+
+        @objc func menuOpenWith(_ sender: NSMenuItem) {
+            FileOpening.chooseApplication(for: menuTargetURLs(openWithParent(of: sender.menu) ?? sender))
+        }
+
+        @objc private func menuOpenWithApplication(_ sender: NSMenuItem) {
+            guard let application = sender.representedObject as? URL,
+                  let parent = openWithParent(of: sender.menu) else { return }
+            FileOpening.open(menuTargetURLs(parent), with: application)
+        }
+
+        private func updateOpenWithMenu(_ menu: NSMenu, parent: NSMenuItem) {
+            let applications = FileOpening.applications(for: menuTargetURLs(parent))
+            menu.removeAllItems()
+            for application in applications {
+                let item = menu.addItem(withTitle: application.title,
+                                        action: #selector(menuOpenWithApplication(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = application.url
+            }
+            if !applications.isEmpty { menu.addItem(.separator()) }
+            menu.addItem(withTitle: "Autre…", action: #selector(menuOpenWith(_:)), keyEquivalent: "").target = self
         }
 
         @objc func menuCopy(_ sender: Any?) {
@@ -1832,6 +1918,10 @@ struct ColumnTableView: NSViewRepresentable {
         // Met à jour la coche « fichiers cachés » + le « dernier vol » des
         // entrées Annuler/Rétablir à chaque ouverture du menu.
         func menuNeedsUpdate(_ menu: NSMenu) {
+            if let parent = openWithParent(of: menu) {
+                updateOpenWithMenu(menu, parent: parent)
+                return
+            }
             // La préférence est commune aux deux panneaux et relue à chaque ouverture.
             ContextMenuOrder(defaults: pane.defaults).apply(to: menu)
             // L'action garde les fichiers du clic même si les lignes bougent
@@ -1839,6 +1929,9 @@ struct ColumnTableView: NSViewRepresentable {
             let targets = menuTargetURLs()
             for item in menu.items where !item.isSeparatorItem {
                 item.representedObject = targets
+            }
+            if let item = menu.items.first(where: { $0.action == #selector(menuOpenWith(_:)) }) {
+                item.isHidden = !FileOpening.canOpen(targets)
             }
             if let item = menu.items.first(where: { $0.action == #selector(menuToggleHidden(_:)) }) {
                 item.state = UserDefaults.standard.bool(forKey: Self.showHiddenKey) ? .on : .off

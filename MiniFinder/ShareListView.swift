@@ -44,6 +44,7 @@ private struct ShareDropDelegate: DropDelegate {
 
 struct ShareListView: View {
     @EnvironmentObject var theme: ThemeStore
+    @ObservedObject private var ejector = SidebarVolumeEjector.shared
     let hostDisplayName: String
     let host: String
     @Binding var nasRootURL: URL?
@@ -72,7 +73,7 @@ struct ShareListView: View {
                     .padding(10)
             }
             Divider()
-            content
+            content.disabled(ejector.isEjecting)
         }
         .onAppear {
             isVisible = true
@@ -120,6 +121,7 @@ struct ShareListView: View {
                 let stripe = Color(nsColor: RowStripes.color(forBackgroundHex: theme.hexValue(for: .col0)))
                 List {
                     ForEach(Array(ordered.enumerated()), id: \.element.id) { index, share in
+                        let selected = share.mountURL.map { $0.path == nasRootURL?.path } ?? false
                         HStack {
                             // Pastille : verte = monté, rond vide = non monté.
                             Circle()
@@ -155,6 +157,8 @@ struct ShareListView: View {
                                 withAnimation(.easeInOut(duration: 0.15)) { shareOrder = names }
                                 UserDefaults.standard.set(names, forKey: shareOrderKey)
                             }))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .sidebarSelectionHighlight(selected, role: .share)
                         .listRowBackground(index.isMultiple(of: 2) ? stripe : Color.clear)
                         .listRowSeparator(.hidden)
                     }

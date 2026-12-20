@@ -52,6 +52,26 @@ final class BrowserPaneState: ObservableObject {
             .removeDuplicates().dropFirst().sink { [weak self] active in self?.resetContentWidth(searchActive: active) }
     }
 
+    /// Si le volume est ouvert dans ce panneau, libérer son navigateur avant l'éjection.
+    func leaveVolumes(_ urls: [URL]) {
+        func contains(_ url: URL) -> Bool {
+            urls.contains { volume in
+                url.path == volume.path || url.path.hasPrefix(volume.path + "/")
+            }
+        }
+        switch mode {
+        case .filesystem where contains(rootURL):
+            shouldRestoreNavigation = false
+            nasRootURL = nil
+            rootURL = FileManager.default.homeDirectoryForCurrentUser.normalized
+            search.clear()
+        case .nasShares:
+            if let root = nasRootURL, contains(root) { nasRootURL = nil; search.clear() }
+        default:
+            break
+        }
+    }
+
     /// `searchActive` : valeur à venir (le publieur de la recherche émet avant le changement).
     func resetContentWidth(searchActive: Bool? = nil) {
         widthGeneration = UUID()

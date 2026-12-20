@@ -43,17 +43,25 @@ private final class DualPaneFixture {
     let window: NSWindow
 
     init(simulatesWindowServerFocus: Bool = false, showsSecondPane: Bool = true,
-         sourceFiles: [String] = [],
+         sourceFiles: [String] = [], showsRootShortcuts: Bool = false, legacyHiddenHome: Bool = false,
          findSeriesFolders: ((String, Int) async -> SeriesFolderLookup.SearchResult)? = nil) throws {
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.set("[]", forKey: "sidebar.selectedVolumes")
         defaults.set(showsSecondPane, forKey: ContentView.showsSecondPaneKey)
+        if legacyHiddenHome {
+            defaults.set("{\"favorites\":[\"Home\",\"Movies\"]}", forKey: "sidebar.hidden")
+        }
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite).normalized
         source = directory.appendingPathComponent("Source")
         destination = directory.appendingPathComponent("Destination")
         sourceChild = source.appendingPathComponent("Enfant gauche")
         destinationChild = destination.appendingPathComponent("Enfant droit")
         requested = directory.appendingPathComponent("Autre racine")
+        if showsRootShortcuts {
+            let folders = [source.path, destination.path, destination.appendingPathComponent("Series-2021").path]
+            defaults.set(String(decoding: try JSONEncoder().encode(folders), as: UTF8.self), forKey: "sidebar.customFolders")
+            defaults.set("[\"shortcuts\",\"favorites\",\"volumes\"]", forKey: "sidebar.sectionOrder")
+        }
         file = source.appendingPathComponent("Document.txt")
         for url in [sourceChild, destinationChild, requested] {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -802,6 +810,193 @@ final class DualPaneTests: XCTestCase {
     }
 
     @MainActor
+    func testEveryFolderFavoriteHasADropReceiver() async throws {
+        try requireIsolatedTransferHome()
+        let fixture = try DualPaneFixture(showsSecondPane: false)
+        defer { fixture.close() }
+        fixture.defaults.set("[\"favorites\",\"shortcuts\",\"volumes\"]", forKey: "sidebar.sectionOrder")
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let expected = Set([home.path, "/Applications"] + [
+            "Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies"
+        ].map { home.appendingPathComponent($0).path })
+
+        func receivers(in view: NSView) -> [SidebarFolderDropTarget.DropView] {
+            let own = (view as? SidebarFolderDropTarget.DropView).map { [$0] } ?? []
+            return own + view.subviews.flatMap { receivers(in: $0) }
+        }
+        await fixture.waitUntil {
+            let folders = Set(receivers(in: fixture.hosting).compactMap { $0.directory?.path })
+            return expected.isSubset(of: folders)
+        }
+        let targets = receivers(in: fixture.hosting)
+        let folders = Set(targets.compactMap { $0.directory?.path })
+        XCTAssertTrue(expected.isSubset(of: folders), "Favoris sans dépôt : \(expected.subtracting(folders))")
+        XCTAssertFalse(folders.contains("/Network"))
+        let trash = try XCTUnwrap(targets.first { $0.destination == .trash })
+        let table = try XCTUnwrap(fixture.coordinators.first?.tableView)
+        func drag(offering operations: NSDragOperation) -> ColumnDragInfo {
+            let item = NSPasteboardItem()
+            item.setData(fixture.file.dataRepresentation, forType: .fileURL)
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("com.remyj.MiniFinder.internalDrag"))
+            return ColumnDragInfo(writer: item, operations: operations, source: table)
+        }
+        let copy = drag(offering: .copy)
+        let move = drag(offering: .move)
+        defer {
+            copy.draggingPasteboard.releaseGlobally()
+            move.draggingPasteboard.releaseGlobally()
+        }
+        XCTAssertEqual(trash.draggingEntered(copy), [])
+        XCTAssertFalse(trash.prepareForDragOperation(copy))
+        XCTAssertEqual(trash.draggingEntered(move), .move)
+        XCTAssertTrue(trash.prepareForDragOperation(move))
+    }
+
+    @MainActor
+    func testPinFoldersInBothSidebarsWithoutMovingThemAndRestoreHome() async throws {
+        let fixture = try DualPaneFixture(legacyHiddenHome: true)
+        defer { fixture.close() }
+        func sectionTargets(in view: NSView) -> [SidebarSectionDropTarget.DropView] {
+            let own = (view as? SidebarSectionDropTarget.DropView).map { [$0] } ?? []
+            return own + view.subviews.flatMap(sectionTargets(in:))
+        }
+        func folderTargets(in view: NSView) -> [SidebarFolderDropTarget.DropView] {
+            let own = (view as? SidebarFolderDropTarget.DropView).map { [$0] } ?? []
+            return own + view.subviews.flatMap(folderTargets(in:))
+        }
+        func targets(_ section: String) -> [SidebarSectionDropTarget.DropView] {
+            sectionTargets(in: fixture.hosting).filter { $0.section == section && !$0.bounds.isEmpty }
+                .sorted { fixture.hosting.convert($0.bounds, from: $0).minX < fixture.hosting.convert($1.bounds, from: $1).minX }
+        }
+        func paths(_ key: String) -> [String] {
+            guard let json = fixture.defaults.string(forKey: key) else { return [] }
+            return (try? JSONDecoder().decode([String].self, from: Data(json.utf8))) ?? []
+        }
+        await fixture.waitUntil { targets("favorites").count == 2 && targets("shortcuts").count >= 2 && fixture.coordinators.count >= 2 }
+        let leftFavorites = try XCTUnwrap(targets("favorites").first)
+        let rightShortcuts = try XCTUnwrap(targets("shortcuts").last)
+        let leftTable = try XCTUnwrap(fixture.coordinators.first { $0.pane.id == fixture.left.id }?.tableView)
+        let internalDrop = ColumnDragInfo(writer: fixture.sourceChild as NSURL, operations: [.move, .copy], source: leftTable)
+        let externalDrop = ColumnDragInfo(writer: fixture.destinationChild as NSURL, operations: [.link, .copy])
+        let fileDrop = ColumnDragInfo(writer: fixture.file as NSURL, operations: .copy)
+        let moveOnly = ColumnDragInfo(writer: fixture.requested as NSURL, operations: .move, source: leftTable)
+        defer {
+            for drag in [internalDrop, externalDrop, fileDrop, moveOnly] { drag.draggingPasteboard.releaseGlobally() }
+        }
+        XCTAssertEqual(leftFavorites.draggingEntered(internalDrop), .copy)
+        XCTAssertTrue(leftFavorites.prepareForDragOperation(internalDrop))
+        XCTAssertTrue(leftFavorites.performDragOperation(internalDrop))
+        XCTAssertEqual(rightShortcuts.draggingEntered(externalDrop), .link)
+        XCTAssertTrue(rightShortcuts.performDragOperation(externalDrop))
+        await fixture.waitUntil {
+            folderTargets(in: fixture.hosting).filter { $0.directory?.path == fixture.sourceChild.normalized.path }.count == 2 &&
+            folderTargets(in: fixture.hosting).filter { $0.directory?.path == fixture.destinationChild.normalized.path }.count == 2
+        }
+        XCTAssertEqual(paths("sidebar.favoriteFolders"), [fixture.sourceChild.normalized.path])
+        XCTAssertEqual(paths("sidebar.customFolders"), [fixture.destinationChild.normalized.path])
+        XCTAssertEqual(folderTargets(in: fixture.hosting).filter { $0.directory?.path == fixture.sourceChild.normalized.path }.count, 2)
+        XCTAssertEqual(folderTargets(in: fixture.hosting).filter { $0.directory?.path == fixture.destinationChild.normalized.path }.count, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.sourceChild.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.destinationChild.path))
+        let rightFavorites = try XCTUnwrap(targets("favorites").last)
+        let leftShortcuts = try XCTUnwrap(targets("shortcuts").first)
+        XCTAssertTrue(rightFavorites.performDragOperation(internalDrop)) // pas de doublon
+        XCTAssertTrue(leftShortcuts.performDragOperation(externalDrop))
+        XCTAssertEqual(paths("sidebar.favoriteFolders").count, 1)
+        XCTAssertEqual(paths("sidebar.customFolders").count, 1)
+        XCTAssertEqual(rightFavorites.draggingEntered(fileDrop), [])
+        XCTAssertFalse(rightFavorites.performDragOperation(fileDrop))
+        XCTAssertEqual(leftShortcuts.draggingEntered(moveOnly), [])
+        XCTAssertFalse(leftShortcuts.performDragOperation(moveOnly))
+        let hidden = try XCTUnwrap(fixture.defaults.string(forKey: "sidebar.hidden"))
+        let hiddenEntries = try JSONDecoder().decode([String: [String]].self, from: Data(hidden.utf8))
+        XCTAssertFalse(hiddenEntries["favorites", default: []].contains("Home"))
+        XCTAssertTrue(hiddenEntries["favorites", default: []].contains("Movies"))
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        XCTAssertEqual(folderTargets(in: fixture.hosting).filter { $0.directory?.path == home }.count, 2)
+    }
+
+    @MainActor
+    func testEjectingOneVolumeReleasesOnlyTheAffectedPane() async throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        await fixture.waitUntil { fixture.coordinators.count == 2 }
+        let mounted = fixture.source
+        let originalRight = fixture.right.rootURL
+        let ejector = SidebarVolumeEjector(operations: .init(resolve: { _ in
+            [SidebarEjectVolume(url: mounted, smb: nil)]
+        }, eject: { _ in nil }))
+        let progress = FileTransferProgress()
+        progress.start(title: "Test")
+        let refused = await ejector.eject(.volume(mounted), transferProgress: progress)
+        XCTAssertNotNil(refused)
+        XCTAssertEqual(fixture.left.rootURL, mounted)
+        progress.finish()
+        let result = await ejector.eject(.volume(mounted), transferProgress: progress)
+        XCTAssertNil(result)
+        XCTAssertEqual(fixture.left.rootURL, FileManager.default.homeDirectoryForCurrentUser.normalized)
+        XCTAssertEqual(fixture.right.rootURL, originalRight)
+        XCTAssertFalse(ejector.isEjecting)
+    }
+
+    func testEjectionPlansOnlyTargetTheRequestedMountedVolumes() throws {
+        let one = try XCTUnwrap(SMBMountInventory.Entry(source: "//test@nas-a/Series", mountPath: "/Volumes/Series A", fileSystem: "smbfs"))
+        let two = try XCTUnwrap(SMBMountInventory.Entry(source: "//test@nas-a/Films", mountPath: "/Volumes/Films A", fileSystem: "smbfs"))
+        let other = try XCTUnwrap(SMBMountInventory.Entry(source: "//test@nas-b/Series", mountPath: "/Volumes/Series B", fileSystem: "smbfs"))
+        let entries = [one, two, other, one]
+        let disk = URL(fileURLWithPath: "/Volumes/Image test", isDirectory: true)
+        let mountedPaths = ["/", disk.path] + entries.map { $0.mountURL.path }
+        func targets(_ target: SidebarEjectTarget) -> [SidebarEjectVolume] {
+            SidebarVolumeEjector.volumes(for: target, mountedPaths: mountedPaths, smb: entries, resolve: { _ in [] })
+        }
+        XCTAssertEqual(targets(.nas("nas-a")), [SidebarEjectVolume(url: one.mountURL, smb: one), SidebarEjectVolume(url: two.mountURL, smb: two)])
+        XCTAssertEqual(targets(.nas("nas-b")), [SidebarEjectVolume(url: other.mountURL, smb: other)])
+        XCTAssertEqual(targets(.volume(disk)), [SidebarEjectVolume(url: disk, smb: nil)])
+        XCTAssertTrue(targets(.volume(URL(fileURLWithPath: "/"))).isEmpty)
+        XCTAssertTrue(targets(.volume(one.mountURL)).isEmpty)
+        XCTAssertTrue(targets(.nas("nas-c")).isEmpty)
+        XCTAssertTrue(targets(.volume(URL(fileURLWithPath: "/Volumes/Absent"))).isEmpty)
+    }
+
+    @MainActor
+    func testDropFromFileColumnOntoSidebarShortcutMovesTheFile() async throws {
+        try requireIsolatedTransferHome()
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        let folders = try JSONEncoder().encode([fixture.destination.path])
+        fixture.defaults.set(String(decoding: folders, as: UTF8.self), forKey: "sidebar.customFolders")
+
+        func findReceiver(in view: NSView) -> SidebarFolderDropTarget.DropView? {
+            if let receiver = view as? SidebarFolderDropTarget.DropView,
+               receiver.directory?.path == fixture.destination.path { return receiver }
+            return view.subviews.lazy.compactMap { findReceiver(in: $0) }.first
+        }
+        await fixture.waitUntil {
+            fixture.coordinators.contains { $0.directory.path == fixture.source.path }
+                && findReceiver(in: fixture.hosting) != nil
+        }
+        let source = try XCTUnwrap(fixture.coordinators.first { $0.directory.path == fixture.source.path })
+        let table = try XCTUnwrap(source.tableView)
+        let writer = NSPasteboardItem()
+        writer.setData(fixture.file.dataRepresentation, forType: .fileURL)
+        writer.setData(Data(), forType: NSPasteboard.PasteboardType("com.remyj.MiniFinder.internalDrag"))
+        let drag = ColumnDragInfo(writer: writer, operations: [.move, .copy], source: table)
+        defer { drag.draggingPasteboard.releaseGlobally() }
+
+        let receiver = try XCTUnwrap(findReceiver(in: fixture.hosting))
+        XCTAssertEqual(receiver.draggingEntered(drag), .move)
+        XCTAssertTrue(receiver.prepareForDragOperation(drag))
+        XCTAssertTrue(receiver.performDragOperation(drag))
+        let moved = fixture.destination.appendingPathComponent(fixture.file.lastPathComponent)
+        await fixture.waitUntil {
+            FileManager.default.fileExists(atPath: moved.path) && !FileManager.default.fileExists(atPath: fixture.file.path)
+        }
+        XCTAssertEqual(try Data(contentsOf: moved), Data("Exemple".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.file.path))
+        XCTAssertEqual(fixture.left.rootURL, fixture.source)
+    }
+
+    @MainActor
     func testClipboardConsumesOnlyTheMatchingCutAndKeepsExternalOrNewCopies() {
         let board = NSPasteboard.withUniqueName()
         let clipboard = FileClipboard(pasteboard: board)
@@ -1113,7 +1308,7 @@ final class DualPaneTests: XCTestCase {
     func testWindowOpensWideEnoughForAllFavorites() {
         XCTAssertEqual(ContentView.favoritesWidth(count: 0), 0)
         let width = ContentView.favoritesWidth(count: 19)
-        let strip = width - ContentView.windowButtonsWidth - 40 - 14 - 6
+        let strip = width - ContentView.windowButtonsWidth - FavoritesBar.toggleWidth - 40 - 14 - 6
         // Même règle que `FavoritesBar.favoritesStrip` : nombre de favoris qui tiennent.
         XCTAssertEqual(Int((strip + 6) / FavoritesBar.step), 19, "Un favori passerait dans »")
     }
@@ -1137,6 +1332,37 @@ final class DualPaneTests: XCTestCase {
 }
 
 // MARK: - Scénarios réels de colonnes (bibliothèque de séries / films)
+
+/// L'AppKit fournit normalement ces informations pendant un vrai glissement.
+@MainActor
+private final class ColumnDragInfo: NSObject, NSDraggingInfo {
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    let draggingSourceOperationMask: NSDragOperation
+    let draggingSource: Any?
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSequenceNumber: Int { 0 }
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 0
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+    init(writer: NSPasteboardWriting, operations: NSDragOperation, source: Any? = nil) {
+        draggingSourceOperationMask = operations
+        draggingSource = source
+        super.init()
+        draggingPasteboard.writeObjects([writer])
+    }
+
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions,
+                                for view: NSView?, classes classArray: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+}
 
 /// Rejoue la navigation de l'utilisateur dans une vraie fenêtre (hors écran) :
 /// chaque colonne doit s'ouvrir, être visible, et ne laisser aucun vide.
@@ -1194,6 +1420,128 @@ final class ColumnScenarioTests: XCTestCase {
         // Attente du passage en mode navigation (0,9 s) puis des mesures.
         try? await Task.sleep(for: .milliseconds(1100))
         await fixture.waitUntil { abs(fixture.hosting.bounds.width - self.expectedWindowWidth(fixture)) < 2 }
+    }
+
+    func testFileDropHonorsTheSourceCopyAndMoveOperations() throws {
+        let fixture = try DualPaneFixture()
+        defer { fixture.close() }
+        for _ in 0..<100 {
+            fixture.hosting.layoutSubtreeIfNeeded()
+            if coordinator(fixture, fixture.destination)?.tableView != nil { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+
+        let destination = try XCTUnwrap(coordinator(fixture, fixture.destination))
+        let destinationTable = try XCTUnwrap(destination.tableView)
+        func internalWriter() -> NSPasteboardItem {
+            let item = NSPasteboardItem()
+            item.setData(fixture.file.dataRepresentation, forType: .fileURL)
+            item.setData(Data(), forType: NSPasteboard.PasteboardType("com.remyj.MiniFinder.internalDrag"))
+            return item
+        }
+        let sourceTable = try XCTUnwrap(coordinator(fixture, fixture.source)?.tableView)
+        let drags: [(ColumnDragInfo, NSDragOperation)] = [
+            (ColumnDragInfo(writer: internalWriter(), operations: [.copy, .move], source: sourceTable), .move),
+            (ColumnDragInfo(writer: internalWriter(), operations: .copy, source: sourceTable), .copy),
+            (ColumnDragInfo(writer: fixture.file as NSURL, operations: .copy), .copy),
+            (ColumnDragInfo(writer: fixture.file as NSURL, operations: .move), [])
+        ]
+        for (drag, operation) in drags {
+            defer { drag.draggingPasteboard.releaseGlobally() }
+            XCTAssertEqual(destination.tableView(destinationTable, validateDrop: drag,
+                                                   proposedRow: -1, proposedDropOperation: .on), operation)
+        }
+    }
+
+    func testNavigationPathFollowsEachPaneAndAnInlineSeason() async throws {
+        let fixture = try DualPaneFixture(sourceFiles: (1...50).map { "Fichier \($0).txt" },
+                                          showsRootShortcuts: true)
+        defer { fixture.close() }
+        let library = try makeLibrary(in: fixture, root: fixture.destination)
+        fixture.right.rootURL = library.container
+
+        func drawings(in view: NSView) -> [NavigationPathDrawingView] {
+            if let drawing = view as? NavigationPathDrawingView { return [drawing] }
+            return view.subviews.flatMap(drawings(in:))
+        }
+        func drawing(for root: URL) -> NavigationPathDrawingView? {
+            drawings(in: fixture.hosting).first { $0.root?.path == root.path }
+        }
+        await fixture.waitUntil {
+            self.coordinator(fixture, fixture.source)?.items.contains { $0.lastPathComponent == fixture.sourceChild.lastPathComponent } == true &&
+            self.coordinator(fixture, library.container)?.items.contains { $0.lastPathComponent == library.seasons.lastPathComponent } == true &&
+            drawing(for: fixture.source)?.route().rows.count == 1 &&
+            drawing(for: library.container)?.route().rows.count == 1
+        }
+        let left = try XCTUnwrap(drawing(for: fixture.source))
+        let right = try XCTUnwrap(drawing(for: library.container))
+        XCTAssertFalse(left === right)
+        XCTAssertEqual(left.route().rows.count, 1)
+        XCTAssertEqual(right.route().rows.count, 1)
+
+        let leftColumn = try XCTUnwrap(coordinator(fixture, fixture.source))
+        let leftTable = try XCTUnwrap(leftColumn.tableView)
+        let leftIndex = try XCTUnwrap(leftColumn.items.firstIndex { $0.lastPathComponent == fixture.sourceChild.lastPathComponent }, "Contenu de \(leftColumn.directory.path) : \(leftColumn.items.prefix(3))")
+        leftTable.selectRowIndexes(IndexSet(integer: leftIndex), byExtendingSelection: false)
+        await fixture.waitUntil { left.route().links.count == 1 }
+        XCTAssertEqual(left.route().rows.count, 2)
+        XCTAssertEqual(left.route().links.count, 1)
+        XCTAssertEqual(right.route().rows.count, 1)
+
+        let container = try XCTUnwrap(coordinator(fixture, library.container))
+        let containerTable = try XCTUnwrap(container.tableView)
+        let seriesIndex = try XCTUnwrap(container.items.firstIndex { $0.lastPathComponent == library.seasons.lastPathComponent })
+        containerTable.selectRowIndexes(IndexSet(integer: seriesIndex), byExtendingSelection: false)
+        await fixture.waitUntil { self.coordinator(fixture, library.seasons)?.expandsSubfolders == true }
+        await settle(fixture)
+        fixture.window.setContentSize(NSSize(width: 2200, height: 850))
+        fixture.hosting.layoutSubtreeIfNeeded()
+        let series = try XCTUnwrap(coordinator(fixture, library.seasons))
+        let table = try XCTUnwrap(series.tableView)
+        await fixture.waitUntil { series.expandsSubfolders }
+        XCTAssertTrue(series.expandsSubfolders)
+        series.toggleExpansion(of: library.season1)
+        await fixture.waitUntil { series.items.contains { $0.lastPathComponent == library.episode.lastPathComponent } }
+        let episode = try XCTUnwrap(series.items.firstIndex { $0.lastPathComponent == library.episode.lastPathComponent })
+        table.selectRowIndexes(IndexSet(integer: episode), byExtendingSelection: false)
+        await fixture.waitUntil { right.route().links.count == 3 }
+        XCTAssertEqual(right.route().rows.count, 4)
+        XCTAssertEqual(right.route().links.map(\.nested), [false, false, true])
+        XCTAssertEqual(left.route().links.count, 1)
+        XCTAssertNil(coordinator(fixture, library.season1))
+        XCTAssertNil(right.hitTest(NSPoint(x: 10, y: 10)))
+        XCTAssertNil(left.hitTest(NSPoint(x: 10, y: 10)))
+
+        if let path = ProcessInfo.processInfo.environment["MINIFINDER_PATH_SNAPSHOT"],
+           let image = fixture.hosting.bitmapImageRepForCachingDisplay(in: fixture.hosting.bounds) {
+            fixture.hosting.cacheDisplay(in: fixture.hosting.bounds, to: image)
+            try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        }
+
+        // Défilement : le dossier masqué ne doit tracer aucun trait dans le vide.
+        let scroll = try XCTUnwrap(leftTable.enclosingScrollView)
+        leftTable.scrollRowToVisible(leftTable.numberOfRows - 1)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await fixture.waitUntil { left.route().links.isEmpty }
+        XCTAssertEqual(left.route().rows.count, 1)
+        XCTAssertEqual(right.route().links.count, 3)
+        leftTable.scrollRowToVisible(leftIndex)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await fixture.waitUntil { left.route().links.count == 1 }
+        XCTAssertEqual(left.route().links.count, 1)
+
+        // Un clic multiple laisse la sélection native intacte et n'invente pas de chemin.
+        table.selectRowIndexes(IndexSet([episode, episode + 1]), byExtendingSelection: false)
+        await fixture.waitUntil { right.route().rows.count == 2 }
+        XCTAssertEqual(table.selectedRowIndexes.count, 2)
+        XCTAssertEqual(right.route().links.count, 1)
+        XCTAssertEqual(left.route().links.count, 1)
+
+        // Le changement de racine retire les anciens repères.
+        fixture.left.rootURL = fixture.requested
+        await fixture.waitUntil { drawing(for: fixture.requested)?.route().rows.isEmpty == true }
+        XCTAssertTrue(try XCTUnwrap(drawing(for: fixture.requested)).route().rows.isEmpty)
+        XCTAssertEqual(right.route().rows.count, 2)
     }
 
     func testEpisodeMovesOnlyAfterConfirmingTheMatchingSeason() async throws {

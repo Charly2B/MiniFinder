@@ -174,6 +174,11 @@ struct FavoritesBar: View {
     private let favoriteButtonSize: CGFloat = 36
     /// Place d'un favori dans la rangée : bouton, marge et espacement.
     static let step: CGFloat = 36 + 4 + 6
+    /// Bouton afficher / masquer, à gauche de la rangée : 40 pt et son espacement.
+    static let toggleWidth: CGFloat = 40 + 6
+    static let showsFavoritesKey = "favorites.shown"
+    /// Favoris affichés (bouton étoile, menu Présentation, ⇧⌘B), mémorisé entre lancements.
+    @AppStorage(FavoritesBar.showsFavoritesKey) private var showsFavorites = true
     @EnvironmentObject var theme: ThemeStore
     @ObservedObject private var store = ShortcutBarStore.shared
     @State private var showAddSheet = false
@@ -187,12 +192,17 @@ struct FavoritesBar: View {
             // Overlay drop AppKit — placé en arrière-plan pour ne pas masquer
             // les cibles de drop SwiftUI des icônes (réordonnancement).
             // Reçoit les drags d'apps depuis Finder ET colonnes AppKit.
-            ToolbarDropReceiver(isTargeted: $isDropTarget) { url in
-                addApp(from: url)
+            // Favoris masqués : pas de dépôt, l'ajout serait invisible.
+            if showsFavorites {
+                ToolbarDropReceiver(isTargeted: $isDropTarget) { url in
+                    addApp(from: url)
+                }
+                .allowsHitTesting(false)
             }
-            .allowsHitTesting(false)
 
             HStack(spacing: 6) {
+                toggleButton
+                if showsFavorites {
                 favoritesStrip
                 // Bouton « + »
                 if theme.usesBrassButtons {
@@ -219,6 +229,7 @@ struct FavoritesBar: View {
                 .buttonStyle(.plain)
                 .help("Ajouter un raccourci")
                 }
+                }
             }
             // Pas de `Spacer` : il ajouterait 6 pt d'espacement non compté dans
             // `ContentView.favoritesWidth` et le dernier favori passerait dans ».
@@ -244,6 +255,29 @@ struct FavoritesBar: View {
                 store.add(item)
             }
         }
+    }
+
+    /// Toujours visible, toujours à la même place : c'est lui qui fait revenir les favoris.
+    @ViewBuilder
+    private var toggleButton: some View {
+        let title = showsFavorites ? "Masquer les favoris" : "Afficher les favoris"
+        let icon = Image(systemName: showsFavorites ? "star.fill" : "star")
+        Group {
+            if theme.usesBrassButtons {
+                Button { showsFavorites.toggle() } label: { icon.font(.app(size: 14, weight: .bold)) }
+                    .buttonStyle(BrassButtonStyle(lit: showsFavorites, height: 38))
+            } else {
+                Button { showsFavorites.toggle() } label: {
+                    icon.font(.app(size: 15, weight: .semibold))
+                        .foregroundColor(theme.mainText.opacity(showsFavorites ? 0.86 : 0.55))
+                        .frame(width: 40, height: favoriteButtonSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .help("\(title) (⇧⌘B)")
+        .accessibilityLabel(title)
     }
 
     /// Extrait le bundleID d'une URL .app et l'ajoute à la barre.

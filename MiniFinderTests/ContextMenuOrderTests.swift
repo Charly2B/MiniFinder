@@ -12,6 +12,32 @@ final class ContextMenuOrderTests: XCTestCase {
     }
 
     @MainActor
+    func testOpenWithListStartsWithTheDefaultApplicationAndUsesTheCommonHandlers() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: folder) }
+        let first = folder.appendingPathComponent("Document 1.txt")
+        let second = folder.appendingPathComponent("Document 2.txt")
+        try Data().write(to: first)
+        try Data().write(to: second)
+
+        let workspace = NSWorkspace.shared
+        let defaultApplication = try XCTUnwrap(workspace.urlForApplication(toOpen: first)).standardizedFileURL
+        let firstApplications = Set(workspace.urlsForApplications(toOpen: first).map(\.standardizedFileURL))
+        let secondApplications = Set(workspace.urlsForApplications(toOpen: second).map(\.standardizedFileURL))
+        let offered = FileOpening.applications(for: [first, second])
+        XCTAssertTrue(FileOpening.canOpen([first, second]))
+        XCTAssertFalse(FileOpening.canOpen([first, folder]))
+        XCTAssertFalse(FileOpening.canOpen([]))
+        XCTAssertEqual(Set(offered.map(\.url)), firstApplications.intersection(secondApplications))
+        if workspace.urlForApplication(toOpen: second)?.standardizedFileURL == defaultApplication {
+            XCTAssertEqual(offered.first?.url, defaultApplication)
+            XCTAssertEqual(offered.filter(\.isDefault).count, 1)
+        }
+    }
+
+    @MainActor
     func testDefaultStartsWithCopyPasteAndDeleteWithoutSavingOnRead() async throws {
         try withDefaults { defaults in
             let order = ContextMenuOrder(defaults: defaults)

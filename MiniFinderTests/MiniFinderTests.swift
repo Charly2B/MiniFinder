@@ -35,6 +35,35 @@ private struct NavigationTestHarness: View {
 }
 
 final class MiniFinderTests: XCTestCase {
+    func testPathNavigationResolvesFoldersAndRevealsExactFiles() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .appendingPathComponent("Dossier d’essai", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder.deletingLastPathComponent()) }
+        let file = folder.appendingPathComponent("L'Institut - épisode 6.mp4")
+        let hidden = folder.appendingPathComponent(".masqué")
+        let symbolicLink = folder.appendingPathComponent("raccourci.mp4")
+        try Data().write(to: file)
+        try Data().write(to: hidden)
+        try fm.createSymbolicLink(at: symbolicLink, withDestinationURL: file)
+
+        let directory = try XCTUnwrap(BrowserPathDestination.resolve(folder.path, relativeTo: folder))
+        XCTAssertEqual(directory.directory.path, folder.normalized.path)
+        XCTAssertNil(directory.file)
+
+        for path in [file.path, file.absoluteString, file.lastPathComponent] {
+            let result = try XCTUnwrap(BrowserPathDestination.resolve(path, relativeTo: folder))
+            XCTAssertEqual(result.directory.path, folder.normalized.path)
+            XCTAssertEqual(result.file?.lastPathComponent, file.lastPathComponent)
+        }
+        XCTAssertEqual(BrowserPathDestination.resolve(hidden.path, relativeTo: folder)?.file?.lastPathComponent,
+                       hidden.lastPathComponent)
+        XCTAssertEqual(BrowserPathDestination.resolve(symbolicLink.path, relativeTo: folder)?.file?.lastPathComponent,
+                       symbolicLink.lastPathComponent)
+        XCTAssertNil(BrowserPathDestination.resolve("absent.txt", relativeTo: folder))
+    }
+
 
     // MARK: - Navigation réelle dans une fenêtre SwiftUI
 
@@ -99,6 +128,39 @@ final class MiniFinderTests: XCTestCase {
         let hit = frameView.hitTest(point)
         XCTAssertTrue(hit.map { $0 === hosting || $0.isDescendant(of: hosting) } ?? false,
                       "La barre de titre vole le clic des favoris : \(String(describing: hit))")
+    }
+
+    /// Bouton étoile : un clic masque les favoris, un second au même endroit les fait revenir.
+    @MainActor
+    func testStarButtonHidesAndRestoresFavorites() async throws {
+        let suite = "MiniFinderTests.favoris.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let size = NSSize(width: 900, height: ContentView.titleBarHeight)
+        let hosting = NSHostingView(rootView: FavoritesBar().frame(width: size.width, height: size.height)
+            .environmentObject(ThemeStore()).defaultAppStorage(defaults))
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20000, y: -20000), size: size),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer {
+            window.close()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        func click() async throws {
+            try? await Task.sleep(for: .milliseconds(300))
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: 20, y: size.height / 2), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        try await click()
+        XCTAssertEqual(defaults.object(forKey: FavoritesBar.showsFavoritesKey) as? Bool, false, "Le clic ne masque pas")
+        try await click()
+        XCTAssertEqual(defaults.object(forKey: FavoritesBar.showsFavoritesKey) as? Bool, true, "Le clic ne réaffiche pas")
     }
 
     @MainActor

@@ -371,6 +371,8 @@ final class FileTransferEngine {
                     }
                 }
 
+                // Réutilisé par tous les fichiers du transfert, sans allocation pour un renommage local.
+                var copyBuffer: [UInt8] = []
                 for (index, src) in items.enumerated() {
                     if token.isCancelled { throw FileTransferError.cancelled }
                     // Pause : arrêt propre au point de reprise (entre fichiers).
@@ -382,7 +384,7 @@ final class FileTransferEngine {
                     let dst = forced ?? uniqueDestinationFn(src)
                     let replaced = try transferItem(from: src, to: dst, into: targetDir, mode: mode,
                                                     replace: forced != nil, done: done, token: token,
-                                                    report: { reportIfNeeded() })
+                                                    buffer: &copyBuffer, report: { reportIfNeeded() })
                     // Seules les opérations terminées alimentent l'annulation et l'actualisation.
                     if replaced { replacementRecorded?(dst) }
                     destinationRecorded?(src, dst)
@@ -400,7 +402,7 @@ final class FileTransferEngine {
 
     private static func transferItem(from source: URL, to destination: URL, into target: URL,
                                      mode: FileClipboardMode, replace: Bool, done: Counter,
-                                     token: TransferToken, report: () -> Void) throws -> Bool {
+                                     token: TransferToken, buffer: inout [UInt8], report: () -> Void) throws -> Bool {
         let fm = FileManager.default
         // Vérifie le lien lui-même, même si sa cible a disparu.
         let attributes = try fm.attributesOfItem(atPath: source.path)
@@ -446,7 +448,7 @@ final class FileTransferEngine {
         let ready = movesDirectly ? source : staged
         var copiedEntries: [(url: URL, attributes: [FileAttributeKey: Any])] = []
         if !movesDirectly {
-            try copyRecursive(src: source, dst: ready, done: done, token: token, report: report) { url, attributes in
+            try copyRecursive(src: source, dst: ready, done: done, token: token, buffer: &buffer, report: report) { url, attributes in
                 if mode == .cut { copiedEntries.append((url, attributes)) }
             }
         }
@@ -530,6 +532,7 @@ final class FileTransferEngine {
                                       dst: URL,
                                       done: Counter,
                                       token: TransferToken,
+                                      buffer: inout [UInt8],
                                       report: () -> Void,
                                       recordSource: (URL, [FileAttributeKey: Any]) -> Void) throws {
         if token.isCancelled { throw FileTransferError.cancelled }
@@ -546,7 +549,7 @@ final class FileTransferEngine {
         }
 
         if type != .typeDirectory {
-            try copyFileWithProgress(src: src, dst: dst, done: done, token: token, report: report)
+            try copyFileWithProgress(src: src, dst: dst, done: done, token: token, buffer: &buffer, report: report)
             copyBasicAttributes(from: src, to: dst)
             return
         }
@@ -560,7 +563,7 @@ final class FileTransferEngine {
         for child in children {
             let childDst = dst.appendingPathComponent(child.lastPathComponent)
             try copyRecursive(src: child, dst: childDst, done: done, token: token,
-                              report: report, recordSource: recordSource)
+                              buffer: &buffer, report: report, recordSource: recordSource)
         }
         copyBasicAttributes(from: src, to: dst)
     }
@@ -580,6 +583,7 @@ final class FileTransferEngine {
                                             dst: URL,
                                             done: Counter,
                                             token: TransferToken,
+                                            buffer: inout [UInt8],
                                             report: () -> Void) throws {
         guard let input = InputStream(url: src),
               let output = OutputStream(url: dst, append: false) else {
@@ -590,8 +594,10 @@ final class FileTransferEngine {
         output.open()
         defer { input.close(); output.close() }
 
-        let bufferSize = 1024 * 1024
-        var buffer = [UInt8](repeating: 0, count: bufferSize)
+        if buffer.isEmpty {
+            buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+        }
+        let bufferSize = buffer.count
 
         while true {
             // Pause : arrêt propre entre deux blocs (1 Mo de compartiment).

@@ -4,7 +4,7 @@ import Combine
 import UniformTypeIdentifiers
 
 enum ContextMenuAction: String, CaseIterable, Identifiable {
-    case copy, paste, delete, undo, redo, newFolder, copyPath, cut, rename, batchRename
+    case copy, paste, delete, openWith, undo, redo, newFolder, copyPath, cut, rename, batchRename
     case deleteImmediately, renameMedia, analyzeDisk, compareFolder, compress, colorPick, toggleHidden
 
     var id: String { rawValue }
@@ -14,6 +14,7 @@ enum ContextMenuAction: String, CaseIterable, Identifiable {
         case .copy: return "Copier"
         case .paste: return "Coller"
         case .delete: return "Supprimer"
+        case .openWith: return "Ouvrir avec"
         case .undo: return "Annuler"
         case .redo: return "Rétablir"
         case .newFolder: return "Nouveau dossier"
@@ -43,7 +44,7 @@ enum ContextMenuAction: String, CaseIterable, Identifiable {
 
     fileprivate var group: Int {
         switch self {
-        case .copy, .paste, .delete: return 0
+        case .copy, .paste, .delete, .openWith: return 0
         case .undo, .redo: return 1
         case .newFolder: return 2
         case .copyPath, .cut: return 3

@@ -6,7 +6,10 @@ extension Notification.Name {
     static let navigateForward      = Notification.Name("MiniFinder.navigateForward")
     static let navigateStateChanged = Notification.Name("MiniFinder.navigateStateChanged")
     static let refreshColumns       = Notification.Name("MiniFinderRefreshColumns")
+    static let sidebarWillEjectVolumes = Notification.Name("MiniFinder.sidebarWillEjectVolumes")
     static let fileSystemDidMutate  = Notification.Name("MiniFinder.fileSystemDidMutate")
+    /// Contenu d'un dossier modifié hors de MiniFinder (surveillance du dossier) ; objet : URL du dossier.
+    static let directoryContentsChanged = Notification.Name("MiniFinder.directoryContentsChanged")
     static let sortChanged          = Notification.Name("MiniFinderSortChanged")
     static let goToFolder             = Notification.Name("MiniFinder.goToFolder")
     static let renameMediaRequested   = Notification.Name("MiniFinder.renameMediaRequested")

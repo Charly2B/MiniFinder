@@ -10,6 +10,7 @@ import SwiftUI
 @main
 struct MiniFinderApp: App {
     @StateObject private var theme = ThemeStore()
+    @AppStorage(FavoritesBar.showsFavoritesKey) private var showsFavorites = true
 
     init() {
         // Nettoyage des montages Time Machine laissés par une session
@@ -28,6 +29,19 @@ struct MiniFinderApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1600, height: 850)
         .windowResizability(.contentMinSize)
+        .commands {
+            // Menu Présentation
+            CommandGroup(after: .toolbar) {
+                Button(showsFavorites ? "Masquer les favoris" : "Afficher les favoris") { showsFavorites.toggle() }
+                    .keyboardShortcut("b", modifiers: [.command, .shift])
+            }
+            CommandMenu("Aller") {
+                Button("Aller à un chemin…") {
+                    NotificationCenter.default.post(name: .goToFolder, object: nil)
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+            }
+        }
 
         Settings {
             TabView {

@@ -12,6 +12,7 @@ final class SidebarTreeStore: ObservableObject {
     @Published private(set) var expanded: Set<String>
     @Published private(set) var children: [String: [URL]] = [:]
     @Published private(set) var nasShares: [String: [URL]] = [:]
+    private var nasShareLoads: [String: UUID] = [:]
 
     private init() {
         expanded = Set(UserDefaults.standard.stringArray(forKey: Self.expandedKey) ?? [])
@@ -51,10 +52,15 @@ final class SidebarTreeStore: ObservableObject {
 
     /// Partages déjà montés d'un NAS (aucune connexion ni mot de passe demandés).
     func loadMountedShares(host: String) {
+        let generation = UUID()
+        nasShareLoads[host] = generation
         DispatchQueue.global(qos: .userInitiated).async {
             let shares = NASSession.alreadyMountedShares(for: host).compactMap(\.mountURL)
                 .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            DispatchQueue.main.async { self.nasShares[host] = shares }
+            DispatchQueue.main.async {
+                guard self.nasShareLoads[host] == generation, self.nasShares[host] != shares else { return }
+                self.nasShares[host] = shares
+            }
         }
     }
 }
@@ -127,9 +133,11 @@ struct SidebarFolderRow: View {
     let onOpen: (URL) -> Void
     @ObservedObject var store = SidebarTreeStore.shared
     @Environment(\.sidebarTreeScope) private var scope
+    @Environment(\.sidebarSelection) private var selection
 
     var body: some View {
         let key = SidebarTreeStore.key(url)
+        let selected = selection?.matchesFolder(url) == true
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 4) {
                 SidebarDisclosure(expanded: store.isExpanded(scope + key), color: textColor) {
@@ -150,7 +158,10 @@ struct SidebarFolderRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
+            .sidebarSelectionHighlight(selected)
+            .modifier(SidebarFolderDropTarget(directory: url))
             .stripeRow()
             if depth < 12 {
                 SidebarSubtree(url: url, depth: depth + 1, textColor: textColor, font: font, onOpen: onOpen)
@@ -196,12 +207,83 @@ struct SidebarNASShares: View {
     }
 }
 
+// MARK: - Sélection de la barre latérale
+
+enum SidebarSelection {
+    case folder(URL)
+    case nas(host: String, name: String, share: URL?)
+    case allApps
+
+    init(mode: BrowserMode, root: URL, share: URL?) {
+        switch mode {
+        case .filesystem: self = .folder(root)
+        case .nasShares(let name, let host): self = .nas(host: host, name: name, share: share)
+        case .allApps: self = .allApps
+        }
+    }
+
+    func matchesFolder(_ url: URL) -> Bool {
+        let active: URL?
+        switch self {
+        case .folder(let root): active = root
+        case .nas(_, _, let share): active = share
+        case .allApps: active = nil
+        }
+        guard let active else { return false }
+        return url.path == active.path || url.normalized.path == active.normalized.path
+    }
+
+    func matchesNAS(_ host: String, name: String) -> Bool {
+        guard case .nas(let activeHost, let activeName, _) = self else { return false }
+        return NASHostIdentity.normalizedHost(host) == NASHostIdentity.normalizedHost(activeHost)
+            || NASHostIdentity.normalizedName(name) == NASHostIdentity.normalizedName(activeName)
+    }
+
+    var matchesAllApps: Bool {
+        if case .allApps = self { return true }
+        return false
+    }
+}
+
+private struct SidebarSelectionHighlight: ViewModifier {
+    @EnvironmentObject private var theme: ThemeStore
+    @Environment(\.navigationPath) private var navigationPath
+    let selected: Bool
+    let role: NavigationPathRowRole
+
+    func body(content: Content) -> some View {
+        content.background {
+            if selected {
+                let color = theme.activeStyle?.ficheAccent(default: theme.selection) ?? theme.selection
+                let shape = RoundedRectangle(cornerRadius: 6)
+                shape.fill(color.opacity(0.33))
+                    .overlay { shape.strokeBorder(color.opacity(0.9), lineWidth: 1) }
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay {
+            if selected, let navigationPath {
+                NavigationPathRowMarker(presentation: navigationPath, role: role)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+extension View {
+    func sidebarSelectionHighlight(_ selected: Bool, role: NavigationPathRowRole = .sidebar) -> some View {
+        modifier(SidebarSelectionHighlight(selected: selected, role: role))
+    }
+}
+
 // MARK: - Dépliage propre à chaque panneau
 
 /// Préfixe des clés de dépliage : chaque barre latérale (panneau gauche / droit) a son propre
 /// arbre. Le panneau gauche garde les clés d'origine (dépliages déjà mémorisés).
 extension EnvironmentValues {
     @Entry var sidebarTreeScope: String = ""
+    @Entry var sidebarSelection: SidebarSelection? = nil
 }
 
 // MARK: - Hauteur de fenêtre adaptée à la barre latérale

@@ -207,6 +207,15 @@ struct SearchResultsView: View {
                                 .onTapGesture { selection = url }
                                 .contextMenu {
                                     Button("Ouvrir") { onOpen(url) }
+                                    if FileOpening.canOpen([url]) {
+                                        Menu(ContextMenuAction.openWith.title) {
+                                            ForEach(FileOpening.applications(for: [url])) { application in
+                                                Button(application.title) { FileOpening.open([url], with: application.url) }
+                                            }
+                                            Divider()
+                                            Button("Autre…") { FileOpening.chooseApplication(for: [url]) }
+                                        }
+                                    }
                                     Button("Afficher dans le Finder") {
                                         NSWorkspace.shared.activateFileViewerSelecting([url])
                                     }

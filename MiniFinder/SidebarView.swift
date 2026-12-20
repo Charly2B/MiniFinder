@@ -19,6 +19,9 @@ struct SidebarView: View {
     }
 
     @EnvironmentObject var theme: ThemeStore
+    @EnvironmentObject private var transferProgress: FileTransferProgress
+    @ObservedObject private var ejector = SidebarVolumeEjector.shared
+    @State private var ejectError: String?
 
     @Binding var rootURL: URL
     @Binding var nasRootURL: URL?
@@ -31,6 +34,8 @@ struct SidebarView: View {
     @AppStorage("sidebar.hidden")        private var hiddenJSON:        String = "{}"
     @AppStorage("sidebar.order")         private var orderJSON:         String = "{}"
     @AppStorage("sidebar.customFolders") private var customFoldersJSON: String = "[]"
+    @AppStorage("sidebar.favoriteFolders") private var favoriteFoldersJSON: String = "[]"
+    @AppStorage("sidebar.homeNameVersion") private var homeNameVersion = 0
     @AppStorage("sidebar.iconSize")      private var iconSize:          Double = 22
     @AppStorage("sidebar.selectedVolumes") private var selectedVolumesJSON: String?
     @AppStorage("sidebar.sectionOrder") private var sectionOrderJSON: String = "[\"favorites\",\"shortcuts\",\"volumes\"]"
@@ -38,7 +43,7 @@ struct SidebarView: View {
     @State private var showSizeSlider: Bool = false
     @State private var showVolumeManager: Bool = false
 
-    @AppStorage("sidebar.fontName") private var fontName: String = "AvenirNext-UltraLight"
+    @AppStorage("sidebar.fontFamily") private var fontName: String = "system"   // nouvelle clé : l’ancienne gardait Avenir
 
     // Taille du label synchronisée avec le slider d'icônes (base 13 pt à iconSize 22)
     private var labelFontSize: CGFloat { 13 * CGFloat(iconSize) / 22 }
@@ -90,10 +95,20 @@ struct SidebarView: View {
             sidebarList.floatingCard(theme: theme)
             sizeControlBar.floatingCard(theme: theme)
         }
+        .alert("Éjection impossible", isPresented: Binding(get: { ejectError != nil }, set: { if !$0 { ejectError = nil } })) {
+            Button("OK", role: .cancel) { ejectError = nil }
+        } message: { Text(ejectError ?? "") }
+    }
+
+    private var selection: SidebarSelection {
+        SidebarSelection(mode: mode, root: rootURL, share: nasRootURL)
     }
 
     private var sidebarList: some View {
         ZStack {
+            SidebarDropReceiver(isTargeted: $isDropTargetSidebar) { url in acceptIfDirectory(url, section: .shortcuts) }
+                .allowsHitTesting(false)
+
             List {
                 ForEach(movableSections) { section in movableSection(section) }
 
@@ -112,6 +127,7 @@ struct SidebarView: View {
                 } header: { framedHeader(sidebarSectionHeader("NAS")) }
 
             }
+            .environment(\.sidebarSelection, selection)
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
             // Arbre déplié qui ne tient plus : la fenêtre grandit (et revient en repliant).
@@ -134,10 +150,18 @@ struct SidebarView: View {
             .onAppear {
                 // Une sélection vide est un choix ; seule l’absence de clé déclenche la migration.
                 if selectedVolumesJSON == nil { selectedVolumesJSON = volumeSelection.json }
+                if homeNameVersion == 0 {
+                    unhide(Favorite.home.rawValue, in: "favorites")
+                    homeNameVersion = 1
+                }
                 reloadMountedVolumes()
                 discovery.start()
             }
             .onDisappear { discovery.stop() }
+            .onChange(of: discovery.nas.map(\.connectionHost)) { _, _ in refreshNASMounts() }
+            .onChange(of: ejector.isEjecting) { _, ejecting in
+                if !ejecting { reloadMountedVolumes() }
+            }
             // Volumes : rafraîchit la section dès que macOS monte, démonte ou
             // renomme un volume (l'ancien reload à l'apparition seule faisait
             // apparaître un montage avec du retard, voire jamais).
@@ -147,9 +171,6 @@ struct SidebarView: View {
                 .publisher(for: NSWorkspace.didUnmountNotification)) { _ in reloadMountedVolumes() }
             .onReceive(NSWorkspace.shared.notificationCenter
                 .publisher(for: NSWorkspace.didRenameVolumeNotification)) { _ in reloadMountedVolumes() }
-
-            SidebarDropReceiver(isTargeted: $isDropTargetSidebar) { url in acceptIfDirectory(url) }
-                .allowsHitTesting(false)
 
             if isDropTargetSidebar {
                 RoundedRectangle(cornerRadius: 10)
@@ -183,16 +204,24 @@ struct SidebarView: View {
         switch section {
         case .favorites:
             VStack(alignment: .leading, spacing: 2) {
-                movableHeader(section)
-                ForEach(orderedFavorites, id: \.self) { item in favRow(item).stripeRow() }
+                pinnedSectionHeader(section)
+                ForEach(orderedFavorites, id: \.self) { item in
+                    if Favorite(rawValue: item) != nil {
+                        favRow(item).stripeRow()
+                    } else {
+                        customRow(item, section: .favorites)
+                    }
+                }
             }
             .stripedRows(stripeColor)
         case .shortcuts:
             VStack(alignment: .leading, spacing: 2) {
-                movableHeader(section)
+                pinnedSectionHeader(section)
                 if orderedCustomFolders.isEmpty {
                     Text("Glisse un dossier ici").foregroundStyle(theme.sidebarText.opacity(0.35))
                         .font(.app(size: 11, design: .monospaced)).padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .modifier(SidebarSectionDropTarget(section: section.rawValue) { acceptIfDirectory($0, section: section) })
                 } else {
                     ForEach(orderedCustomFolders, id: \.self) { path in customRow(path) }
                 }
@@ -210,6 +239,11 @@ struct SidebarView: View {
             }
             .stripedRows(stripeColor)
         }
+    }
+
+    private func pinnedSectionHeader(_ section: MovableSection) -> some View {
+        movableHeader(section)
+            .modifier(SidebarSectionDropTarget(section: section.rawValue) { acceptIfDirectory($0, section: section) })
     }
 
     private func movableHeader(_ section: MovableSection) -> some View {
@@ -407,12 +441,25 @@ struct SidebarView: View {
     // MARK: - favRow
 
     private func favRow(_ title: String) -> some View {
+        let favorite = Favorite(rawValue: title)
+        let folder = favorite.flatMap(favoriteFolder)
+        let selected = folder.map(selection.matchesFolder) ?? (favorite == .allApps && selection.matchesAllApps)
+        let destination: SidebarFolderDropTarget.Destination? = switch favorite {
+        case .trash: .trash
+        case .network, .allApps, nil: nil
+        default: folder.map(SidebarFolderDropTarget.Destination.folder)
+        }
         return Button {
-            navigateToFavorite(title)
+            if let folder {
+                openInColumns(folder)
+            } else if favorite == .allApps {
+                clearRight()
+                mode = .allApps
+            }
         } label: {
             HStack(spacing: 8) {
-                lineIcon(Favorite(rawValue: title)?.lineSymbol ?? "folder")
-                Text(title)
+                lineIcon(favorite?.lineSymbol ?? "folder")
+                Text(favorite == .home ? NSUserName() : title)
                     .font(labelFont)
                     .foregroundStyle(theme.sidebarText)
                 Spacer(minLength: 0)
@@ -425,13 +472,17 @@ struct SidebarView: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .sidebarSelectionHighlight(selected)
+        .modifier(SidebarFolderDropTarget(destination: destination))
     }
 
     // MARK: - customRow
 
-    private func customRow(_ path: String) -> some View {
+    private func customRow(_ path: String, section: MovableSection = .shortcuts) -> some View {
         let url  = URL(fileURLWithPath: path, isDirectory: true)
         let name = url.lastPathComponent.isEmpty ? path : url.lastPathComponent
+        let selected = selection.matchesFolder(url)
         return VStack(alignment: .leading, spacing: 1) {
           HStack(spacing: 2) {
             SidebarDisclosure(expanded: tree.isExpanded(scope + SidebarTreeStore.key(url)), color: theme.sidebarText) { tree.toggle(scope + SidebarTreeStore.key(url)) }
@@ -448,13 +499,17 @@ struct SidebarView: View {
             }
             .padding(.vertical, 2)
             .contextMenu {
-                reorderMenu(item: path, items: orderedCustomFolders, section: "custom")
+                let storageKey = section == .favorites ? "favorites" : "custom"
+                reorderMenu(item: path, items: section == .favorites ? orderedFavorites : orderedCustomFolders, section: storageKey)
                 Divider()
-                Button("Retirer de la liste") { hide(path, in: "custom") }
+                Button("Retirer de la liste") { hide(path, in: storageKey) }
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
           }
+          .sidebarSelectionHighlight(selected)
+          .modifier(SidebarFolderDropTarget(directory: url))
           .stripeRow()
           SidebarSubtree(url: url, depth: 1, textColor: theme.sidebarText, font: labelFont, onOpen: openInColumns)
         }
@@ -464,6 +519,7 @@ struct SidebarView: View {
 
     private func volumeRow(_ url: URL) -> some View {
         let name = url.path == "/" ? "Macintosh HD" : url.lastPathComponent
+        let selected = selection.matchesFolder(url)
         return VStack(alignment: .leading, spacing: 1) {
           HStack(spacing: 2) {
             SidebarDisclosure(expanded: tree.isExpanded(scope + SidebarTreeStore.key(url)), color: theme.sidebarText) { tree.toggle(scope + SidebarTreeStore.key(url)) }
@@ -486,7 +542,11 @@ struct SidebarView: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+            ejectButton(name: name, target: .volume(url))
           }
+          .sidebarSelectionHighlight(selected)
+          .modifier(SidebarFolderDropTarget(directory: url))
           .stripeRow()
           SidebarSubtree(url: url, depth: 1, textColor: theme.sidebarText, font: labelFont, onOpen: openInColumns)
         }
@@ -496,6 +556,7 @@ struct SidebarView: View {
 
     private func nasRow(_ nas: DiscoveredNAS) -> some View {
         let host = hostFor(nas)
+        let selected = selection.matchesNAS(host, name: nas.name)
         let key  = "nas:" + host.lowercased()
         return VStack(alignment: .leading, spacing: 1) {
           HStack(spacing: 2) {
@@ -520,30 +581,49 @@ struct SidebarView: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+            if tree.nasShares[host]?.isEmpty == false {
+                ejectButton(name: nas.name, target: .nas(host))
+            }
           }
+          .sidebarSelectionHighlight(selected, role: .nasHost)
           .stripeRow()
           SidebarNASShares(host: host, textColor: theme.sidebarText, font: labelFont, onOpen: openInColumns)
         }
     }
 
+    private func ejectButton(name: String, target: SidebarEjectTarget) -> some View {
+        Button {
+            Task { ejectError = await ejector.eject(target, transferProgress: transferProgress) }
+        } label: {
+            Image(systemName: "eject.fill")
+                .font(.app(size: 11))
+                .foregroundStyle(theme.sidebarText.opacity(0.7))
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(ejector.isEjecting || transferProgress.isRunning)
+        .help("Éjecter \(name)")
+        .accessibilityLabel("Éjecter \(name)")
+    }
+
     // MARK: - Navigate
 
-    private func navigateToFavorite(_ title: String) {
-        clearRight()
+    private func favoriteFolder(_ favorite: Favorite) -> URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        switch Favorite(rawValue: title) {
-        case .home:         rootURL = home.normalized;                                     mode = .filesystem
-        case .applications: rootURL = URL(fileURLWithPath: "/Applications").normalized;    mode = .filesystem
-        case .allApps:                                                                     mode = .allApps
-        case .desktop:      rootURL = home.appendingPathComponent("Desktop").normalized;   mode = .filesystem
-        case .documents:    rootURL = preferredDocumentsURL().normalized;                  mode = .filesystem
-        case .downloads:    rootURL = home.appendingPathComponent("Downloads").normalized; mode = .filesystem
-        case .pictures:     rootURL = home.appendingPathComponent("Pictures").normalized;  mode = .filesystem
-        case .music:        rootURL = home.appendingPathComponent("Music").normalized;     mode = .filesystem
-        case .movies:       rootURL = home.appendingPathComponent("Movies").normalized;    mode = .filesystem
-        case .network:      rootURL = URL(fileURLWithPath: "/Network").normalized;         mode = .filesystem
-        case .trash:        rootURL = home.appendingPathComponent(".Trash").normalized;    mode = .filesystem
-        case .none: break
+        return switch favorite {
+        case .home: home
+        case .applications: URL(fileURLWithPath: "/Applications", isDirectory: true)
+        case .allApps: nil
+        case .desktop: home.appendingPathComponent("Desktop", isDirectory: true)
+        case .documents: preferredDocumentsURL()
+        case .downloads: home.appendingPathComponent("Downloads", isDirectory: true)
+        case .pictures: home.appendingPathComponent("Pictures", isDirectory: true)
+        case .music: home.appendingPathComponent("Music", isDirectory: true)
+        case .movies: home.appendingPathComponent("Movies", isDirectory: true)
+        case .network: URL(fileURLWithPath: "/Network", isDirectory: true)
+        case .trash: home.appendingPathComponent(".Trash", isDirectory: true)
         }
     }
 
@@ -594,7 +674,7 @@ struct SidebarView: View {
 
     private var orderedFavorites: [String] {
         let hidden = hiddenSet(for: "favorites")
-        return applyOrder(section: "favorites", items: Favorite.allCases.map(\.rawValue).filter { !hidden.contains($0) })
+        return applyOrder(section: "favorites", items: (Favorite.allCases.map(\.rawValue) + storedPaths(favoriteFoldersJSON)).filter { !hidden.contains($0) })
     }
 
     // MARK: - Custom folders
@@ -609,50 +689,53 @@ struct SidebarView: View {
     }
 
 
-    private func acceptIfDirectory(_ url: URL) {
+    private func acceptIfDirectory(_ url: URL, section: MovableSection) {
         switch url.scheme?.lowercased() {
         case "file":
-            let norm = url.normalized; var isDir: ObjCBool = false
-            FileManager.default.fileExists(atPath: norm.path, isDirectory: &isDir)
-            if isDir.boolValue { addCustomFolderPath(norm.path) }
+            if url.isBrowsableDirectory { addPinnedFolder(url.normalized, section: section) }
         case "smb":
-            let host = url.host ?? ""; let share = url.pathComponents.dropFirst().first ?? ""
-            guard !host.isEmpty, !share.isEmpty else { return }
+            let host = url.host ?? ""
+            let components = Array(url.pathComponents.dropFirst())
+            guard !host.isEmpty, let share = components.first, !share.isEmpty else { return }
             let credentials = NASCredentialStore.findByHost(host).map {
                 NASSession.Credentials(user: $0.user, password: $0.password)
             }
             NASSession.doNetfsMount(host: host, share: share, requestedUser: url.user, credentials: credentials) { mountedURL in
                 guard let mountedURL else { return }
-                self.addCustomFolderPath(mountedURL.path)
+                let folder = components.dropFirst().reduce(mountedURL) { $0.appendingPathComponent($1, isDirectory: true) }
+                if folder.isBrowsableDirectory { self.addPinnedFolder(folder, section: section) }
             }
         default: break
         }
     }
 
-
-    private func addCustomFolderPath(_ path: String) {
-        var hDict = hiddenDict(); var hiddenCustom = Set(hDict["custom"] ?? [])
-        if hiddenCustom.contains(path) {
-            hiddenCustom.remove(path); hDict["custom"] = Array(hiddenCustom)
-            if let out = try? JSONEncoder().encode(hDict), let str = String(data: out, encoding: .utf8) { hiddenJSON = str }
+    private func addPinnedFolder(_ url: URL, section: MovableSection) {
+        let key = section == .favorites ? "favorites" : "custom"
+        let path = url.path
+        if section == .favorites,
+           let builtin = Favorite.allCases.first(where: { favoriteFolder($0)?.normalized.path == path }) {
+            unhide(builtin.rawValue, in: key)
+            return
         }
-        var list = customFolders()
-        if !list.contains(path) { list.append(path); writeCustomFolders(list) }
-        var dict = orderDict(); var orderedKeys = dict["custom"] ?? []
-        if !orderedKeys.contains(path) { orderedKeys.append(path); dict["custom"] = orderedKeys
-            if let out = try? JSONEncoder().encode(dict), let str = String(data: out, encoding: .utf8) { orderJSON = str }
+        unhide(path, in: key)
+        var list = section == .favorites ? storedPaths(favoriteFoldersJSON) : customFolders()
+        if !list.contains(path) {
+            list.append(path)
+            guard let data = try? JSONEncoder().encode(list) else { return }
+            let json = String(decoding: data, as: UTF8.self)
+            if section == .favorites { favoriteFoldersJSON = json } else { customFoldersJSON = json }
         }
+        // Respecter le rang affiché existant, y compris les favoris intégrés.
+        let ordered = section == .favorites ? orderedFavorites : orderedCustomFolders
+        writeOrder(ordered, for: key)
     }
 
-    private func customFolders() -> [String] {
-        guard let data = customFoldersJSON.data(using: .utf8),
-              let arr = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-        return arr
+    private func storedPaths(_ json: String) -> [String] {
+        guard let data = json.data(using: .utf8), let paths = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return paths
     }
-    private func writeCustomFolders(_ arr: [String]) {
-        guard let out = try? JSONEncoder().encode(arr), let str = String(data: out, encoding: .utf8) else { return }
-        customFoldersJSON = str
-    }
+
+    private func customFolders() -> [String] { storedPaths(customFoldersJSON) }
 
     // MARK: - Volumes
 
@@ -751,6 +834,11 @@ struct SidebarView: View {
         mountedVolumes = NASSession.allVolumesPaths()
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
             .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+        refreshNASMounts()
+    }
+
+    private func refreshNASMounts() {
+        for nas in discovery.nas { tree.loadMountedShares(host: hostFor(nas)) }
     }
 
     // MARK: - Storage
@@ -764,6 +852,13 @@ struct SidebarView: View {
     private func hide(_ item: String, in section: String) {
         var dict = hiddenDict(); var set = Set(dict[section] ?? []); set.insert(item); dict[section] = Array(set)
         if let out = try? JSONEncoder().encode(dict), let str = String(data: out, encoding: .utf8) { hiddenJSON = str }
+    }
+    private func unhide(_ item: String, in section: String) {
+        var dict = hiddenDict()
+        var hidden = Set(dict[section] ?? [])
+        guard hidden.remove(item) != nil else { return }
+        dict[section] = Array(hidden)
+        if let data = try? JSONEncoder().encode(dict) { hiddenJSON = String(decoding: data, as: UTF8.self) }
     }
     private func orderDict() -> [String: [String]] {
         guard let data = orderJSON.data(using: .utf8),

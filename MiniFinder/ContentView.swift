@@ -27,6 +27,7 @@ struct ContentView: View {
     /// Second panneau affiché (bouton de la barre du haut, ⌥⌘2), mémorisé entre lancements.
     @AppStorage(ContentView.showsSecondPaneKey) private var showsSecondPane = true
     @ObservedObject private var favorites = ShortcutBarStore.shared
+    @AppStorage(FavoritesBar.showsFavoritesKey) private var showsFavorites = true
 
     private var layout: BrowserPaneLayout {
         BrowserPaneLayout(sidebarIconSize: sidebarIconSize, leftMode: left.effectiveMode, rightMode: right.effectiveMode,
@@ -73,6 +74,16 @@ struct ContentView: View {
             suspendsSizing: false,
             growsRightOnly: !autoSizing))
         .onAppear { scheduleFreeze() }
+        .onReceive(NotificationCenter.default.publisher(for: .sidebarWillEjectVolumes)) { notification in
+            guard let urls = notification.object as? [URL] else { return }
+            left.leaveVolumes(urls)
+            right.leaveVolumes(urls)
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { notification in
+            guard let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            left.leaveVolumes([url])
+            right.leaveVolumes([url])
+        }
         .onChange(of: left.contentWidth) { _, _ in if autoSizing { scheduleFreeze() } }
         .onChange(of: right.contentWidth) { _, _ in if autoSizing { scheduleFreeze() } }
         .onChange(of: left.widthGeneration) { _, _ in
@@ -103,8 +114,6 @@ struct ContentView: View {
                     .keyboardShortcut("]", modifiers: .command)
                 Button("") { activeContext.post(.focusBrowserFilter) }
                     .keyboardShortcut("f", modifiers: .command)
-                Button("") { activeContext.post(.goToFolder) }
-                    .keyboardShortcut("g", modifiers: [.command, .shift])
             }
             .hidden()
             .frame(width: 0, height: 0)
@@ -181,15 +190,17 @@ struct ContentView: View {
     }
 
     /// La fenêtre s'ouvre assez large pour montrer tous les favoris (demande du 11/12/2026) ;
-    /// sans favori, largeur normale. Ce n'est pas un minimum : resserrée à la main, les favoris
+    /// sans favori ou favoris masqués, largeur normale. Ce n'est pas un minimum : resserrée à la main, les favoris
     /// en trop passent dans ».
-    private var favoritesNeed: CGFloat { Self.favoritesWidth(count: favorites.shortcuts.count) }
+    private var favoritesNeed: CGFloat {
+        showsFavorites ? Self.favoritesWidth(count: favorites.shortcuts.count) : 0
+    }
 
-    /// Largeur de fenêtre qui montre `count` favoris : boutons de fenêtre, favoris (pas de
+    /// Largeur de fenêtre qui montre `count` favoris : boutons de fenêtre, bouton étoile, favoris (pas de
     /// `FavoritesBar.step`), bouton « + » (40 pt au plus) et marge droite.
     static func favoritesWidth(count: Int) -> CGFloat {
         guard count > 0 else { return 0 }
-        return windowButtonsWidth + CGFloat(count) * FavoritesBar.step + 40 + 14
+        return windowButtonsWidth + FavoritesBar.toggleWidth + CGFloat(count) * FavoritesBar.step + 40 + 14
     }
 
     private var activeContext: BrowserPaneContext {
