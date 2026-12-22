@@ -10,6 +10,8 @@ Projet perso : je crée mes propres applications pour me simplifier la vie.
 > **[Donner mon avis](https://github.com/Charly2B/MiniFinder/issues/new?title=Avis%20sur%20MiniFinder%20%E2%80%94%20)** · Dites-moi ce qui vous plaît, ce qui vous gêne ou ce qui vous manque.
 >
 > **[Signaler un bug](https://github.com/Charly2B/MiniFinder/issues/new?title=Bug%20%E2%80%94%20)** · Indiquez vos versions de macOS et de MiniFinder, les étapes à suivre et ce qui s’est passé.
+>
+> **Merci de prendre le temps de me faire part de vos retours ! Ils m’aident à améliorer MiniFinder.**
 
 ## Télécharger MiniFinder 1.1
 
